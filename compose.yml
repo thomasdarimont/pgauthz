@@ -1,7 +1,7 @@
 services:
 
   authz-db:
-    image: postgres:18.6
+    image: postgres:${POSTGRES_TAG:-18.6}
     command:
       - postgres
       - -c
@@ -50,4 +50,7 @@ services:
 
 volumes:
   authz-db-data:
-    name: authz-pg-db-data
+    # One volume holds one PostgreSQL major: the postgres image refuses to
+    # start on a volume with another major's data. AUTHZ_DB_VOLUME lets a
+    # second major run on its own volume (see .env.example).
+    name: ${AUTHZ_DB_VOLUME:-authz-pg-db-data}

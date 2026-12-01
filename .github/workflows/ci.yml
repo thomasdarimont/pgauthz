@@ -13,10 +13,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The PostgreSQL matrix (here and on the replication, scaling and CEL jobs):
+  # the compose files read POSTGRES_TAG, so each leg runs the engine database
+  # on that server version. 18.6 is the default the stack ships with.
   test:
-    name: Build + full-stack tests
+    name: Build + full-stack tests (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["18.6", "19.0"]
+    env:
+      POSTGRES_TAG: ${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@v7
 
@@ -368,9 +377,15 @@ jobs:
   # data, the derived replica gets the flat permissions table, and a live write
   # on the primary propagates.
   replication-test:
-    name: Logical replication topologies
+    name: Logical replication topologies (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["18.6", "19.0"]
+    env:
+      POSTGRES_TAG: ${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@v7
 
@@ -392,9 +407,15 @@ jobs:
   # the standby streams the schema + data, resolves checks on the replica, and
   # serves the LB -> pgauthzd(decision-only/reader) -> replica read path.
   scaling-test:
-    name: Streaming replication (read replica)
+    name: Streaming replication (read replica, PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["18.6", "19.0"]
+    env:
+      POSTGRES_TAG: ${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@v7
 
@@ -426,9 +447,15 @@ jobs:
   # on the default jobs. The pg_cel image build is cached (buildx + GHA cache),
   # so only the first run pays the cargo-pgrx compile cost.
   cel-test:
-    name: CEL conditions (pg_cel)
+    name: CEL conditions (pg_cel, PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["18.6", "19.0"]
+    env:
+      POSTGRES_TAG: ${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@v7
 
@@ -440,13 +467,12 @@ jobs:
         with:
           context: .
           file: extensions/pg-cel/Dockerfile
-          tags: pgauthz-postgres-cel:18.6
+          tags: pgauthz-postgres-cel:${{ matrix.postgres }}
           build-args: |
-            PG_MAJOR=18
-            POSTGRES_TAG=18.6
+            POSTGRES_TAG=${{ matrix.postgres }}
           load: true
-          cache-from: type=gha,scope=pg-cel
-          cache-to: type=gha,scope=pg-cel,mode=max
+          cache-from: type=gha,scope=pg-cel-${{ matrix.postgres }}
+          cache-to: type=gha,scope=pg-cel-${{ matrix.postgres }},mode=max
 
       - name: Cache sqlx-cli
         id: cache-sqlx

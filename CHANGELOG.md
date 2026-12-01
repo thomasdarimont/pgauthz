@@ -212,6 +212,26 @@ pre-1.0, minor versions may include breaking changes.
   page of a search continued with a page token carries
   `"page": {"next_token": ""}`. The conformance harness sends the api_key
   in the `client` section too and skips modules the suite skips.
+- **PostgreSQL 19 is supported next to 18** (the default stays 18.6). The
+  compose files read `POSTGRES_TAG`; CI runs the full-stack, replication,
+  scaling and CEL jobs on 18.6 and 19.0. No engine or migration change was
+  needed. `AUTHZ_DB_VOLUME` names the dev data volume, so a second major
+  can run beside an existing one (the postgres image refuses a volume with
+  another major's data). See
+  [PRODUCTION.md](docs/PRODUCTION.md#postgresql-major-versions).
+- **pg_cel builds for PostgreSQL 18 and 19**: pgrx 0.20.1 (pg13/pg14
+  features dropped with it), cel 0.16.1; the Dockerfile derives the major
+  from `POSTGRES_TAG` (the `PG_MAJOR` build arg is gone).
+- **pg_cel is built against the exact server version of its image.** The
+  build stage took PGDG's newest dev headers; once 18.7 was published, an
+  image for 18.6 held a library that did not load (`undefined symbol:
+  DatumGetHeapTupleHeader`) and `init.sh` reported it as "not installed",
+  so CEL was off without an error. The build now runs in the target
+  postgres image with the dev package pinned to its version, and `init.sh`
+  / `init-readonly.sh` fail when a shipped pg_cel does not load.
+- **Dependencies**: Go 1.27.4 and current Go modules (pgx 5.13,
+  golang-jwt 5.4, kin-openapi 0.153, client_golang 1.25, cel-go 0.31,
+  testcontainers 0.45); the demo Keycloak is 26.8.2-3.
 
 ### Fixed
 

@@ -12,13 +12,17 @@
 # and roles.sql guards every CREATE ROLE with IF NOT EXISTS — safe on first
 # install and on every upgrade.
 
+# The base image supplies psql; its major need not match the server's (18.6
+# installs onto PostgreSQL 18 and 19). Override with --build-arg POSTGRES_TAG.
+ARG POSTGRES_TAG=18.6
+
 # ── sqlx-cli (slim, Postgres-only, rustls so no openssl dep) ────────────────
 FROM rust:1-bookworm AS sqlx-build
 RUN cargo install sqlx-cli --version 0.9.0 \
     --no-default-features --features rustls,postgres --locked
 
 # ── installer image ─────────────────────────────────────────────────────────
-FROM postgres:18.6
+FROM postgres:${POSTGRES_TAG}
 
 COPY --from=sqlx-build /usr/local/cargo/bin/sqlx /usr/local/bin/sqlx
 
