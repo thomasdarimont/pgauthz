@@ -209,11 +209,14 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ steps.pw.outputs.version }}-${{ runner.os }}
-      # --with-deps also installs the system libraries the headless shell needs
-      # on the runner (the browser itself only when the cache missed).
+      # No --with-deps: the runner image already has the shared libraries the
+      # headless shell needs, and --with-deps then only adds font packages
+      # over apt — a mirror timeout there failed the job before any test ran.
+      # A missing library would fail the launch with its name.
       - name: Install headless Chromium
+        if: steps.cache-pw.outputs.cache-hit != 'true'
         working-directory: console/frontend
-        run: npx playwright install --with-deps chromium-headless-shell
+        run: npx playwright install chromium-headless-shell
 
       # init.sh brings the stack up WITH the console overlay (env.sh reads
       # PGAUTHZ_CONSOLE_LOCAL) and installs the engine; start.sh then creates
