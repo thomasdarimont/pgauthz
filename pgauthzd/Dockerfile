@@ -2,7 +2,7 @@
 # the README build with `-f pgauthzd/Dockerfile .`) because the daemon
 # depends on the sibling module pgauthzadm/ (the fixture runner behind
 # POST /pgauthz/v1/admin/models/test) via a go.mod replace directive.
-FROM golang:1.27.3-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 
 # Stamped into the binary (main.version), exposed via `pgauthzd -version`.
 # start.sh passes --build-arg VERSION=<image tag>; defaults to dev otherwise.
