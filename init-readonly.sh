@@ -43,10 +43,14 @@ psql_file "$PG_DB" "$SCRIPT_DIR/db/security/roles_readonly.sql"
 # conditions and the pg_cel extension is present in this image.
 check_pg_cel_consistency "$PG_DB"
 echo "==> Enabling CEL evaluator (pg_cel) if available..."
-if psql_exec "$PG_DB" -c "CREATE EXTENSION IF NOT EXISTS pg_cel SCHEMA authz;" >/dev/null 2>&1; then
+if [ "$(psql_exec "$PG_DB" -tA -c "SELECT 1 FROM pg_available_extensions WHERE name = 'pg_cel'" 2>/dev/null)" != "1" ]; then
+  echo "    pg_cel not installed — sql conditions only"
+elif psql_exec "$PG_DB" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_cel SCHEMA authz;" >/dev/null; then
   echo "    pg_cel enabled — CEL conditions evaluable"
 else
-  echo "    pg_cel not installed — sql conditions only"
+  # Shipped but not loadable (see init.sh): fail instead of running without CEL.
+  echo "ERROR: the image ships pg_cel but CREATE EXTENSION failed (see above)." >&2
+  exit 1
 fi
 
 echo ""

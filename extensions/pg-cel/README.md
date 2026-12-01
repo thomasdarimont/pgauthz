@@ -79,14 +79,20 @@ seed.sql first), see
 ```bash
 # from the repository root (build context must include extensions/pg-cel)
 docker build -f extensions/pg-cel/Dockerfile -t pgauthz-postgres-cel:18.6 .
+# PostgreSQL 19 (the major, the pgrx feature and the dev package follow the tag):
+docker build -f extensions/pg-cel/Dockerfile --build-arg POSTGRES_TAG=19.0 \
+  -t pgauthz-postgres-cel:19.0 .
 ```
+
+With the compose overlay, `POSTGRES_TAG=19.0 ./start.sh --cel` does the same.
 
 ### Local extension development (cargo-pgrx)
 
 ```bash
-cargo install cargo-pgrx --version 0.19.3 --locked
+cargo install cargo-pgrx --version 0.20.1 --locked
 cd extensions/pg-cel
-cargo pgrx init --pg18 $(which pg_config)   # or: --pg18 download
+cargo pgrx init --pg18 $(which pg_config)   # or: --pg18 download; for 19: --pg19,
+                                            # then --no-default-features --features pg19
 cargo pgrx run                              # interactive psql with the ext loaded
 cargo pgrx test                             # runs #[test] + #[pg_test]
 cargo check                                 # fast compile check (no Postgres)
@@ -143,8 +149,11 @@ references for what each function does:
   here where Kubernetes compares an IP with a string and errors. Mixed stores
   are fine — `lang` is per condition.
 - **Version pinning.** Keep `pgrx` in `Cargo.toml`, `PGRX_VERSION` in the
-  Dockerfile, and `PG_MAJOR`/`POSTGRES_TAG` (compose) consistent with the server
-  version. The CEL crate API (`cel-interpreter`, `json` feature) should be
+  Dockerfile consistent; the server major follows `POSTGRES_TAG` (compose
+  and Dockerfile, 18 and 19 are built in CI). The image builds the extension
+  against the server-dev package of exactly its own server version: a newer
+  minor's headers can produce a library the pinned server cannot load, and
+  `init.sh` fails when a shipped pg_cel does not load. The CEL crate API (`cel-interpreter`, `json` feature) should be
   verified against the pinned version when bumping.
 - **Throughput.** cel-rust evaluates the AST directly; ample for pgauthz (a
   handful of conditions per check), not tuned for hundreds of expressions per

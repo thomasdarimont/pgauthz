@@ -9,32 +9,32 @@ license = "Apache-2.0"
 crate-type = ["cdylib", "lib"]
 
 [features]
-# Default targets PostgreSQL 18 (the version pgauthz ships). Build for another
-# major with e.g. `cargo pgrx package --features pg17 --no-default-features`.
+# Default targets PostgreSQL 18 (the version pgauthz ships by default). Build
+# for another major with e.g. `cargo pgrx package --features pg19
+# --no-default-features` (the Dockerfile does this from POSTGRES_TAG).
 default = ["pg18"]
-pg13 = ["pgrx/pg13"]
-pg14 = ["pgrx/pg14"]
 pg15 = ["pgrx/pg15"]
 pg16 = ["pgrx/pg16"]
 pg17 = ["pgrx/pg17"]
 pg18 = ["pgrx/pg18"]
+pg19 = ["pgrx/pg19"]
 pg_test = []
 
 [dependencies]
-# Pin pgrx to a release that supports pg18; keep this in lockstep with the
+# Pin pgrx to a release that supports pg18 and pg19; keep this in lockstep with the
 # cargo-pgrx version used in the Dockerfile (PGRX_VERSION build arg).
-pgrx = "0.19.3"
+pgrx = "0.20.1"
 # cel-rust interpreter (the crate was renamed cel-interpreter -> cel). Default
 # features include `chrono`, which provides timestamp()/duration(). serde_json
 # Values bind directly via add_variable (blanket Serialize impl), so no extra
 # feature is needed for context variables.
-cel = "0.15.0"
+cel = "0.16.1"
 serde_json = "1"
 # IP/CIDR parsing for the net functions (Kubernetes CEL library names).
 ipnet = "2"
 
 [dev-dependencies]
-pgrx-tests = "0.19.3"
+pgrx-tests = "0.20.1"
 
 [profile.dev]
 panic = "unwind"

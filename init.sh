@@ -58,10 +58,15 @@ echo "==> Enabling CEL evaluator (pg_cel) if available..."
 # dependency, so it belongs in authz (not public), and the engine references
 # authz.cel_eval_bool / authz.cel_compile_check explicitly. SCHEMA authz also
 # makes DROP SCHEMA authz CASCADE clean it up with everything else on re-init.
-if psql_exec "$PG_DB" -c "CREATE EXTENSION IF NOT EXISTS pg_cel SCHEMA authz;" >/dev/null 2>&1; then
+if [ "$(psql_exec "$PG_DB" -tA -c "SELECT 1 FROM pg_available_extensions WHERE name = 'pg_cel'" 2>/dev/null)" != "1" ]; then
+  echo "    pg_cel not installed — CEL conditions disabled (sql conditions unaffected)"
+elif psql_exec "$PG_DB" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_cel SCHEMA authz;" >/dev/null; then
   echo "    pg_cel enabled — CEL conditions available"
 else
-  echo "    pg_cel not installed — CEL conditions disabled (sql conditions unaffected)"
+  # The image ships pg_cel but it does not load (e.g. built against another
+  # server version's headers): fail instead of running without CEL unnoticed.
+  echo "ERROR: the image ships pg_cel but CREATE EXTENSION failed (see above)." >&2
+  exit 1
 fi
 
 # Optional env-driven overrides on top of the roles.sql defaults (see
