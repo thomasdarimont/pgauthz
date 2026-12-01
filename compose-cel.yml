@@ -17,5 +17,5 @@ services:
       args:
         # The Dockerfile derives the server major (pgrx feature, PGDG dev
         # package) from this tag.
-        POSTGRES_TAG: "${POSTGRES_TAG:-18.6}"
-    image: pgauthz-postgres-cel:${POSTGRES_TAG:-18.6}
+        POSTGRES_TAG: "${POSTGRES_TAG:-18.7}"
+    image: pgauthz-postgres-cel:${POSTGRES_TAG:-18.7}

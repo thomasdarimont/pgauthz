@@ -1228,21 +1228,23 @@ no `DROP SCHEMA` install path — installing and upgrading are the same operatio
 ### PostgreSQL major versions
 
 pgauthz runs on **PostgreSQL 18 and 19**; CI runs the SQL, replication,
-scaling and CEL suites on 18.6 and 19.0. The engine uses no feature that
+scaling and CEL suites on 18.7 and 19.0. The engine uses no feature that
 exists in only one of the two, and the same migrations and engine code
 install on both — so a pgauthz upgrade and a PostgreSQL major upgrade are
 independent steps. Do them one at a time.
 
 - **Compose** (the repository stack and [`deploy/compose`](../deploy/compose/)):
-  the database image is `postgres:${POSTGRES_TAG:-18.6}`. The official image
+  the database image is `postgres:${POSTGRES_TAG:-18.7}`. The official image
   keeps its data in a per-major directory (`/var/lib/postgresql/<major>/docker`)
   and **refuses to start** when the volume holds another major's data;
   nothing is converted. Move the data with `pg_upgrade` or dump and restore
   into a new volume, then run the installer once (it is idempotent) so
   `roles.sql` and the engine code are in place.
-- **CloudNativePG**: set `images.postgres.tag` to a 19 operand image. For 19
-  the registry publishes suffixed tags only (`19.0-standard-trixie`,
-  `19.0-minimal-trixie`; there is no plain `19.0`), and the operator must be
+- **CloudNativePG**: set `images.postgres.tag` to a 19 operand image. The
+  registry publishes suffixed tags only (`19.0-system-trixie`,
+  `19.0-standard-trixie`; there is no plain `19.0`) — keep the `-system-`
+  flavour while `database.backup` uses the in-image Barman tools — and the
+  operator must be
   a release that supports PostgreSQL 19 (1.31 is the first that defaults to
   it). Changing the image of an existing cluster to a new major starts the
   operator's offline in-place upgrade (`pg_upgrade`); take a backup first.

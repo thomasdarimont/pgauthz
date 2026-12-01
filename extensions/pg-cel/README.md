@@ -78,7 +78,7 @@ seed.sql first), see
 
 ```bash
 # from the repository root (build context must include extensions/pg-cel)
-docker build -f extensions/pg-cel/Dockerfile -t pgauthz-postgres-cel:18.6 .
+docker build -f extensions/pg-cel/Dockerfile -t pgauthz-postgres-cel:18.7 .
 # PostgreSQL 19 (the major, the pgrx feature and the dev package follow the tag):
 docker build -f extensions/pg-cel/Dockerfile --build-arg POSTGRES_TAG=19.0 \
   -t pgauthz-postgres-cel:19.0 .

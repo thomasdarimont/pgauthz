@@ -212,9 +212,11 @@ pre-1.0, minor versions may include breaking changes.
   page of a search continued with a page token carries
   `"page": {"next_token": ""}`. The conformance harness sends the api_key
   in the `client` section too and skips modules the suite skips.
-- **PostgreSQL 19 is supported next to 18** (the default stays 18.6). The
+- **PostgreSQL 19 is supported next to 18**, and the default moves from
+  18.6 to 18.7 (every image pin; the chart's operand tag is now
+  `18.7-system-trixie`, since CloudNativePG publishes no plain `18.7`). The
   compose files read `POSTGRES_TAG`; CI runs the full-stack, replication,
-  scaling and CEL jobs on 18.6 and 19.0. No engine or migration change was
+  scaling and CEL jobs on 18.7 and 19.0. No engine or migration change was
   needed. `AUTHZ_DB_VOLUME` names the dev data volume, so a second major
   can run beside an existing one (the postgres image refuses a volume with
   another major's data). See

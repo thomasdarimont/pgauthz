@@ -4,7 +4,7 @@
 # postgres image, so lang='cel' conditions can be evaluated in-database.
 #
 # Build from the REPOSITORY ROOT (the build context needs extensions/pg-cel):
-#   docker build -f extensions/pg-cel/Dockerfile -t pgauthz-postgres-cel:18.6 .
+#   docker build -f extensions/pg-cel/Dockerfile -t pgauthz-postgres-cel:18.7 .
 #   docker build -f extensions/pg-cel/Dockerfile --build-arg POSTGRES_TAG=19.0 \
 #     -t pgauthz-postgres-cel:19.0 .
 #
@@ -19,7 +19,7 @@
 # compose overlay passes through; keep PGRX_VERSION in step with the pgrx
 # dependency in Cargo.toml.
 
-ARG POSTGRES_TAG=18.6
+ARG POSTGRES_TAG=18.7
 ARG PGRX_VERSION=0.20.1
 
 # ---- build stage -----------------------------------------------------------
