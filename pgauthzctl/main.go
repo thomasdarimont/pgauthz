@@ -56,7 +56,10 @@ Connection:
     bearer token of the admin identity provider) or --cert/--key /
     PGAUTHZ_CLIENT_CERT/_KEY (a client certificate the admin listener's mTLS
     maps) and --ca / PGAUTHZ_CA; the audit names the credential. Every verb
-    but model import runs over it.
+    but model import runs over it. Instead of --token, --token-url with
+    --client-id and --signing-key obtains the token itself (client
+    credentials, private_key_jwt); --dpop binds it to a key of this run
+    (RFC 9449), for a pgauthzd with DPOP=required.
 Subject verbs (pgauthzctl subject <verb> <store> <type:id>, over the admin API only):
   objects   every object the subject reaches, as a table or --csv (the GDPR takeout)
   export    the export document (JSON); erasure stays with the console and SQL

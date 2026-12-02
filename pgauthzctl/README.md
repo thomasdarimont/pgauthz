@@ -43,7 +43,24 @@ export PGAUTHZ_TOKEN=$(…)                         # or --token
 # listener's mTLS verifies and ADMIN_CLIENT_CERTS maps to a scope
 pgauthzctl issuers list --server https://pgauthz-admin.example:8082 \
     --cert ci.crt --key ci.key --ca admin-ca.crt
+# a machine without a client certificate: obtain the token itself with a
+# signed client assertion (private_key_jwt); --dpop binds the token to a
+# key made for this run and proves it on every request (RFC 9449)
+pgauthzctl issuers list --server https://pgauthz-admin.example:8082 \
+    --token-url https://idp.example/realms/ops/protocol/openid-connect/token \
+    --client-id ci --signing-key ci-key.pem --signing-key-id ci-1 --dpop
 ```
+
+The token flags, each with a `PGAUTHZ_*` variable (`PGAUTHZ_TOKEN_URL`,
+`PGAUTHZ_CLIENT_ID`, `PGAUTHZ_SIGNING_KEY`, …; `PGAUTHZ_DPOP=true`):
+
+| Flag | Meaning |
+|---|---|
+| `--token-url` | The identity provider's token endpoint; replaces `--token` |
+| `--client-id`, `--signing-key`, `--signing-key-id` | The client, its private key (PEM: EC P-256/384/521, RSA, Ed25519) and the key's `kid` in the client's registered key set |
+| `--assertion-audience` | `aud` of the client assertion; default the token URL. Keycloak and FAPI 2.0 servers expect the issuer identifier |
+| `--scope`, `--resource` | What to ask for: scopes, and the API's audience as an RFC 8707 resource indicator |
+| `--dpop` | Request a DPoP-bound token; needed when pgauthzd runs with `DPOP=required` |
 
 Every verb runs over it except `model import` (a direct import into a
 store): `publish` sends the parsed OpenFGA model and the daemon converts

@@ -18,11 +18,11 @@ func isPublicPath(path string) bool {
 }
 
 // corsExposedHeaders are the response headers a browser client may read.
-const corsExposedHeaders = "X-Request-ID, X-PGAuthz-Served-By, X-PGAuthz-Revision, X-PGAuthz-Revision-Status, X-PGAuthz-Stale"
+const corsExposedHeaders = "X-Request-ID, X-PGAuthz-Served-By, X-PGAuthz-Revision, X-PGAuthz-Revision-Status, X-PGAuthz-Stale, DPoP-Nonce, WWW-Authenticate"
 
 // corsDefaultRequestHeaders is what a preflight is allowed when it does not
 // ask for specific headers.
-const corsDefaultRequestHeaders = "Authorization, Content-Type, X-Request-ID, X-PGAuthz-Store, X-PGAuthz-Detail, X-PGAuthz-Consistency, X-PGAuthz-Revision"
+const corsDefaultRequestHeaders = "Authorization, DPoP, Content-Type, X-Request-ID, X-PGAuthz-Store, X-PGAuthz-Detail, X-PGAuthz-Consistency, X-PGAuthz-Revision"
 
 // CORS answers browser cross-origin requests. The PUBLIC endpoints
 // (isPublicPath — discovery, health, the OpenAPI document) answer anyOrigin origin:

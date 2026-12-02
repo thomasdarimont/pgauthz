@@ -606,9 +606,8 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 	url := strings.TrimRight(s.cfg.DecisionURL, "/") + "/stores/" + store + "/access/v1/evaluation"
 	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, url, strings.NewReader(string(raw)))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+se.accessToken)
 	req.Header.Set("X-PGAuthz-Detail", "true")
-	resp, err := s.http.Do(req)
+	resp, err := s.doAsSession(s.http, se, req)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "pgauthzd: "+err.Error())
 		return
@@ -620,6 +619,9 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 		msg := "pgauthzd answered " + resp.Status
 		if m, ok := out["message"].(string); ok {
 			msg += ": " + m
+		}
+		if why := s.dpopRefusal(resp); why != "" {
+			msg += ": " + why
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": msg, "upstream": out})
 		return

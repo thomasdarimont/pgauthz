@@ -2584,6 +2584,9 @@ components:
         PUBLIC listener: an end-user/service JWT from a trusted issuer
         (multi-issuer via JWT_ISSUERS). Per-issuer store and db-role bindings
         apply; writes additionally require the WRITER_ROLE claim.
+        A sender-constrained token (RFC 9449, `cnf.jkt`) is presented as
+        `Authorization: DPoP <token>` with a proof in the `DPoP` header; with
+        DPOP=required (instance or issuer) only such tokens are accepted.
     serviceToken:
       type: http
       scheme: bearer
@@ -3269,6 +3272,7 @@ components:
       properties:
         issuer: { type: string, description: "The token `iss` — must be trusted by JWT_ISSUERS. On a PUT, an existing issuer's alias is accepted in its place." }
         alias: { type: string, description: "A short handle for the issuer ([a-z0-9][a-z0-9_-]{0,63}, unique): accepted wherever a route names an issuer (`?issuer=`), shown by pgauthzctl and the console." }
+        dpop: { type: string, enum: ["", optional, required], description: "Sender-constrained tokens (RFC 9449) for this issuer. A binding only tightens: the mode in force is the stricter of this and the instance's (DPOP, or the issuer's `dpop` in JWT_ISSUERS). Empty = as the instance says; `off` is refused." }
         stores: { type: array, items: { type: string }, description: "Store patterns (empty = unbound; allowed only when the environment leaves the issuer unbound)." }
         db_roles: { type: array, items: { type: string } }
         client_db_roles: { type: object, additionalProperties: { type: string } }

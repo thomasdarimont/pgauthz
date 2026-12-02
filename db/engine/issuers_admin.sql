@@ -21,14 +21,14 @@ DECLARE
 BEGIN
     IF TG_OP = 'DELETE' THEN
         INSERT INTO authz.issuer_bindings_audit (action, performed_by, issuer, stores, db_roles, client_db_roles, pep_clients, enabled, description,
-                                                 store_group, jwks_url, audience, audiences, admin, alias)
+                                                 store_group, jwks_url, audience, audiences, admin, alias, dpop)
         VALUES ('DELETE', v_by, OLD.issuer, OLD.stores, OLD.db_roles, OLD.client_db_roles, OLD.pep_clients, OLD.enabled, OLD.description,
-                OLD.store_group, OLD.jwks_url, OLD.audience, OLD.audiences, OLD.admin, OLD.alias);
+                OLD.store_group, OLD.jwks_url, OLD.audience, OLD.audiences, OLD.admin, OLD.alias, OLD.dpop);
     ELSE
         INSERT INTO authz.issuer_bindings_audit (action, performed_by, issuer, stores, db_roles, client_db_roles, pep_clients, enabled, description,
-                                                 store_group, jwks_url, audience, audiences, admin, alias)
+                                                 store_group, jwks_url, audience, audiences, admin, alias, dpop)
         VALUES (TG_OP, v_by, NEW.issuer, NEW.stores, NEW.db_roles, NEW.client_db_roles, NEW.pep_clients, NEW.enabled, NEW.description,
-                NEW.store_group, NEW.jwks_url, NEW.audience, NEW.audiences, NEW.admin, NEW.alias);
+                NEW.store_group, NEW.jwks_url, NEW.audience, NEW.audiences, NEW.admin, NEW.alias, NEW.dpop);
     END IF;
     UPDATE authz.issuer_bindings_revision SET revision = revision + 1, changed_at = now() RETURNING revision INTO v_rev;
     PERFORM pg_notify('authz_issuer_bindings', v_rev::text);
@@ -158,6 +158,8 @@ DROP FUNCTION IF EXISTS authz.set_issuer_binding(text, text[], text[], jsonb, js
 DROP FUNCTION IF EXISTS authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb);
 DROP FUNCTION IF EXISTS authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb, text);
 DROP FUNCTION IF EXISTS authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb, text, text);
+-- before the DPoP mode (0032)
+DROP FUNCTION IF EXISTS authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb, text, text, boolean);
 CREATE OR REPLACE FUNCTION authz.set_issuer_binding(
     p_issuer          text,
     p_stores          text[]  DEFAULT '{}',
@@ -174,7 +176,8 @@ CREATE OR REPLACE FUNCTION authz.set_issuer_binding(
     p_admin           jsonb   DEFAULT '[]'::jsonb, -- delegated admin rules only
     p_alias           text    DEFAULT NULL,      -- a short handle for the issuer (0031): [a-z0-9_-], unique
     p_expect_group    text    DEFAULT '*',       -- ownership precondition: the row's current store group ('' = the platform's; '*' = unchecked)
-    p_expect_exists   boolean DEFAULT NULL       -- false: create only (no row may exist); true: update only (the row, owned as p_expect_group says); NULL: upsert
+    p_expect_exists   boolean DEFAULT NULL,      -- false: create only (no row may exist); true: update only (the row, owned as p_expect_group says); NULL: upsert
+    p_dpop            text    DEFAULT NULL       -- sender-constrained tokens (0032): 'optional' | 'required'; NULL = as the instance says. A row only tightens
 ) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -184,7 +187,12 @@ DECLARE
     v_cur    text;
     v_exists boolean;
     v_iss    text := btrim(p_issuer);
+    v_dpop   text := NULLIF(lower(btrim(COALESCE(p_dpop, ''))), '');
 BEGIN
+    IF v_dpop IS NOT NULL AND v_dpop NOT IN ('optional', 'required') THEN
+        RAISE EXCEPTION 'dpop %: optional or required (a binding may tighten sender constraining, never switch it off)', v_dpop
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
     IF p_issuer IS NULL OR v_iss = '' THEN
         RAISE EXCEPTION 'issuer is required (the token''s iss)' USING ERRCODE = 'invalid_parameter_value';
     END IF;
@@ -231,7 +239,7 @@ BEGIN
             stores = COALESCE(p_stores, '{}'), db_roles = COALESCE(p_db_roles, '{}'), client_db_roles = COALESCE(p_client_db_roles, '{}'::jsonb),
             pep_clients = COALESCE(p_pep_clients, '{}'::jsonb), enabled = COALESCE(p_enabled, true), description = p_description,
             store_group = NULLIF(btrim(COALESCE(p_store_group, '')), ''), jwks_url = NULLIF(btrim(COALESCE(p_jwks_url, '')), ''),
-            audience = NULLIF(btrim(COALESCE(p_audience, '')), ''), audiences = COALESCE(p_audiences, '{}'), admin = COALESCE(p_admin, '[]'::jsonb), alias = v_alias,
+            audience = NULLIF(btrim(COALESCE(p_audience, '')), ''), audiences = COALESCE(p_audiences, '{}'), admin = COALESCE(p_admin, '[]'::jsonb), alias = v_alias, dpop = v_dpop,
             updated_at = now(), updated_by = COALESCE(NULLIF(p_performed_by, ''), current_user)
          WHERE issuer = v_iss
            AND (COALESCE(p_expect_group, '*') = '*' OR COALESCE(store_group, '') = p_expect_group);
@@ -247,19 +255,19 @@ BEGIN
     ELSE
         -- created_at / created_by are set once (the INSERT) and kept by a replace.
         INSERT INTO authz.issuer_bindings (issuer, stores, db_roles, client_db_roles, pep_clients, enabled, description,
-                                           store_group, jwks_url, audience, audiences, admin, alias,
+                                           store_group, jwks_url, audience, audiences, admin, alias, dpop,
                                            created_at, created_by, updated_at, updated_by)
         VALUES (v_iss, COALESCE(p_stores, '{}'), COALESCE(p_db_roles, '{}'), COALESCE(p_client_db_roles, '{}'::jsonb),
                 COALESCE(p_pep_clients, '{}'::jsonb), COALESCE(p_enabled, true), p_description,
                 NULLIF(btrim(COALESCE(p_store_group, '')), ''), NULLIF(btrim(COALESCE(p_jwks_url, '')), ''),
-                NULLIF(btrim(COALESCE(p_audience, '')), ''), COALESCE(p_audiences, '{}'), COALESCE(p_admin, '[]'::jsonb), v_alias,
+                NULLIF(btrim(COALESCE(p_audience, '')), ''), COALESCE(p_audiences, '{}'), COALESCE(p_admin, '[]'::jsonb), v_alias, v_dpop,
                 now(), COALESCE(NULLIF(p_performed_by, ''), current_user),
                 now(), COALESCE(NULLIF(p_performed_by, ''), current_user))
         ON CONFLICT (issuer) DO UPDATE SET
             stores = EXCLUDED.stores, db_roles = EXCLUDED.db_roles, client_db_roles = EXCLUDED.client_db_roles,
             pep_clients = EXCLUDED.pep_clients, enabled = EXCLUDED.enabled, description = EXCLUDED.description,
             store_group = EXCLUDED.store_group, jwks_url = EXCLUDED.jwks_url, audience = EXCLUDED.audience,
-            audiences = EXCLUDED.audiences, admin = EXCLUDED.admin, alias = EXCLUDED.alias,
+            audiences = EXCLUDED.audiences, admin = EXCLUDED.admin, alias = EXCLUDED.alias, dpop = EXCLUDED.dpop,
             updated_at = now(), updated_by = EXCLUDED.updated_by
         WHERE p_expect_exists IS NULL;   -- create only (false): a conflict updates nothing
         IF NOT FOUND THEN

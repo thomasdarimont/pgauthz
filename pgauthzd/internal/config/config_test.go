@@ -740,3 +740,70 @@ func TestOutboundHostPolicy(t *testing.T) {
 		t.Fatal("unknown policy")
 	}
 }
+
+// The token profile: algorithm lists, the DPoP mode (instance and issuer),
+// nonce keys and base URLs are validated at startup.
+func TestTokenProfileDefaultsAndFAPI(t *testing.T) {
+	setMinimalIssuer(t)
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DPoP != "optional" || len(c.JWTSigningAlgs) != 0 || c.DPoPProofMaxAge.Seconds() != 60 || len(c.DPoPBaseURLs) != 0 {
+		t.Fatalf("defaults: dpop=%q algs=%v maxAge=%s bases=%v", c.DPoP, c.JWTSigningAlgs, c.DPoPProofMaxAge, c.DPoPBaseURLs)
+	}
+
+	t.Setenv("JWT_SIGNING_ALGS", "PS256, ES256,EdDSA")
+	t.Setenv("DPOP", "Required")
+	t.Setenv("DPOP_SIGNING_ALGS", "ES256,PS256,EdDSA")
+	t.Setenv("DPOP_NONCE_KEYS", strings.Repeat("n", 32))
+	t.Setenv("BASE_URL", "https://pdp.example")
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DPoP != "required" || strings.Join(c.JWTSigningAlgs, ",") != "PS256,ES256,EdDSA" || len(c.DPoPNonceKeys) != 1 {
+		t.Fatalf("FAPI settings: dpop=%q algs=%v", c.DPoP, c.JWTSigningAlgs)
+	}
+	// BASE_URL is the htu base unless DPOP_BASE_URLS says otherwise.
+	if strings.Join(c.DPoPBaseURLs, ",") != "https://pdp.example" {
+		t.Fatalf("base URLs = %v", c.DPoPBaseURLs)
+	}
+	t.Setenv("DPOP_BASE_URLS", "https://pdp.example,https://admin.pdp.example:8443")
+	if c, err = Load(); err != nil || len(c.DPoPBaseURLs) != 2 {
+		t.Fatalf("DPOP_BASE_URLS: %v %v", c, err)
+	}
+}
+
+func TestTokenProfileRejections(t *testing.T) {
+	for _, tc := range []struct{ key, value, want string }{
+		{"JWT_SIGNING_ALGS", "PS256,HS256", `unsupported algorithm "HS256"`},
+		{"JWT_SIGNING_ALGS", "none", `unsupported algorithm "none"`},
+		{"DPOP_SIGNING_ALGS", "ES256K", `unsupported algorithm "ES256K"`},
+		{"DPOP", "on", "off, optional or required"},
+		{"DPOP_PROOF_MAX_AGE", "1h", "between 1s and 10m"},
+		{"DPOP_NONCE_KEYS", "short", "at least 32 characters"},
+		{"DPOP_BASE_URLS", "pdp.example", "not an http(s) base URL"},
+		{"DPOP_BASE_URLS", "https://pdp.example/?x=1", "not an http(s) base URL"},
+	} {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			setMinimalIssuer(t)
+			t.Setenv(tc.key, tc.value)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestIssuerDPoPMode(t *testing.T) {
+	setIssuers(t, `[{"issuer":"https://a","audience":"api","jwks_file":"/keys/a.json","dpop":"required"}]`)
+	c, err := Load()
+	if err != nil || c.Issuers[0].DPoP != "required" {
+		t.Fatalf("issuer mode: %v %v", c, err)
+	}
+	setIssuers(t, `[{"issuer":"https://a","audience":"api","jwks_file":"/keys/a.json","dpop":"always"}]`)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), `invalid dpop mode "always"`) {
+		t.Fatalf("want an invalid-mode error, got %v", err)
+	}
+}

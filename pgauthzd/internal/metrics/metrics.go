@@ -147,7 +147,7 @@ var (
 	// Auth / security signals.
 	JWTFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "pgauthzd_jwt_validation_failures_total",
-		Help: "JWT validation failures by reason (bad_signature|expired|unknown_issuer|audience|scope|missing|malformed).",
+		Help: "JWT validation failures by reason (missing|malformed|invalid_token; DPoP: dpop_proof|dpop_replay|dpop_nonce|dpop_binding|dpop_required|dpop_scheme|dpop_store).",
 	}, []string{"reason"})
 
 	AuthzDenied = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -425,7 +425,7 @@ func init() {
 	}
 	// Slice-2 fixed-enum, store-independent series (store/pool-labelled ones are
 	// left to first observation — they'd otherwise need unbounded pre-init).
-	for _, r := range []string{"missing", "malformed", "invalid_token"} {
+	for _, r := range []string{"missing", "malformed", "invalid_token", "dpop_proof", "dpop_replay", "dpop_nonce", "dpop_binding", "dpop_required", "dpop_scheme", "dpop_store"} {
 		JWTFailures.WithLabelValues(r)
 	}
 	for _, r := range []string{"writer_role", "recorder_role", "search_role", "store_binding", "db_role_binding", "subject_override"} {

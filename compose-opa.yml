@@ -160,6 +160,11 @@ services:
       # discovery base from the proxy's X-Forwarded-*, browser origins, the
       # embedded Swagger UI. All off unless env.sh (demo stack) turns them on.
       TRUST_FORWARDED_HEADERS: "${TRUST_FORWARDED_HEADERS:-false}"
+      # Sender-constrained tokens (RFC 9449) and pgauthzd's own state store
+      # (used DPoP proofs, shared by all instances). Defaults: bearer tokens
+      # stay valid, no shared state.
+      DPOP: "${DPOP:-optional}"
+      STATE_DATABASE_URL: "${STATE_DATABASE_URL:-}"
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
       SWAGGER_UI_ENABLED: "${SWAGGER_UI_ENABLED:-false}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"

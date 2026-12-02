@@ -115,6 +115,19 @@ type Config struct {
 	// it comes last in a data-subject request, after the applications
 	// deleted their records (PRODUCTION.md → Data subject requests).
 	SubjectErasureEnabled bool
+	// DPoPEnabled (DPOP_ENABLED, default false): sign-ins obtain access
+	// tokens bound to a key of the session (DPoP, RFC 9449), and the
+	// console proves that key whenever it presents a person's token to
+	// pgauthzd. Needed when pgauthzd runs with DPOP=required; the identity
+	// provider must support DPoP for the console's client.
+	DPoPEnabled bool
+	// ErrorDetailsEnabled (ERROR_DETAILS_ENABLED, default false) shows the
+	// person the reason behind a refusal that stems from how the
+	// deployment is configured (today: pgauthzd's DPoP refusals, with the
+	// setting to change). Off, the error box keeps the generic message and
+	// the reason goes to the server log only — it describes the security
+	// configuration, which is the operator's to read, not every user's.
+	ErrorDetailsEnabled bool
 	// OPAURL / OPAToken (optional): the OPA sidecar fronting pgauthzd, read
 	// for the Policies tab (GET /v1/policies is admin-only in OPA's system
 	// authorization policy, so this is the admin token). Unset = the tab
@@ -231,6 +244,8 @@ func Load() Config {
 		TraceURL:              env("CONSOLE_TRACE_URL", ""),
 		I18nDir:               env("CONSOLE_I18N_DIR", ""),
 		SubjectErasureEnabled: env("SUBJECT_ERASURE_ENABLED", "false") == "true",
+		DPoPEnabled:           env("DPOP_ENABLED", "false") == "true",
+		ErrorDetailsEnabled:   env("ERROR_DETAILS_ENABLED", "false") == "true",
 		OPAURL:                env("CONSOLE_OPA_URL", ""),
 		OPAToken:              env("CONSOLE_OPA_TOKEN", ""),
 		SelfSubjectTypes:      splitList(env("CONSOLE_SELF_SUBJECT_TYPES", "")),

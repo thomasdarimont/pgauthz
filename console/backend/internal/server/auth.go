@@ -5,10 +5,13 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"thomasdarimont.de/authz/pgauthzadm/oauthclient"
 )
 
 func pkce() (verifier, challenge string) {
@@ -78,21 +81,35 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing code: "+r.URL.Query().Get("error"), http.StatusBadRequest)
 		return
 	}
-	t, err := prov.client.Exchange(r.Context(), url.Values{
+	// DPOP_ENABLED: a key for this session; its proof makes the identity
+	// provider bind the access token to it (RFC 9449 §5).
+	var dpopKey *oauthclient.Key
+	if s.cfg.DPoPEnabled {
+		if dpopKey, err = oauthclient.GenerateKey(); err != nil {
+			http.Error(w, "session key: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	t, err := prov.client.ExchangeBound(r.Context(), url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"redirect_uri":  {s.cfg.RedirectURI},
 		"code_verifier": {parts[2]},
-	})
+	}, dpopKey)
 	if err != nil {
 		http.Error(w, "token exchange: "+err.Error(), http.StatusBadGateway)
 		return
+	}
+	if dpopKey != nil && !t.Bound() {
+		// The provider ignored the proof. The session works as a bearer
+		// session; a pgauthzd that requires DPoP will refuse its token.
+		log.Printf("DPOP_ENABLED: %s issued a %q access token to client %s — is DPoP enabled for the client there?", prov.Issuer, t.TokenType, prov.ClientID)
 	}
 	issuer := prov.Issuer
 	if p := s.platformProvider(); p != nil && p.Issuer == issuer {
 		issuer = "" // the platform's: the default, as before
 	}
-	id, err := s.createSession(r.Context(), t, issuer)
+	id, err := s.createSession(r.Context(), t, issuer, dpopKey)
 	if err != nil {
 		http.Error(w, "session: "+err.Error(), http.StatusInternalServerError)
 		return

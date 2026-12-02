@@ -242,7 +242,9 @@ export class PgcAccess extends PgcElement {
                 ><select .value=${this.nsForm.subject_type} @change=${this._nsSet('subject_type')}>
                   <option value="user">${t('user — a person (preferred_username)')}</option>
                   <option value="team">${t('team — a directory group from the token')}</option>
-                  <option value="service_account">${t('service account — a technical user (an OAuth client)')}</option>
+                  <option value="service_account">
+                    ${t('service account — a technical user (an OAuth client)')}
+                  </option>
                 </select></label
               >
               <label class="field"
@@ -374,7 +376,9 @@ export class PgcAccess extends PgcElement {
                 <select .value=${this.form.subject_type} @change=${this._set('subject_type')}>
                   <option value="user">${t('user — a person (preferred_username)')}</option>
                   <option value="team">${t('team — a directory group from the token')}</option>
-                  <option value="service_account">${t('service account — a technical user (an OAuth client)')}</option>
+                  <option value="service_account">
+                    ${t('service account — a technical user (an OAuth client)')}
+                  </option>
                 </select></label
               >
               <label class="field"

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,6 +89,43 @@ type Config struct {
 	JWKSFile              string
 	JWTIssuer             string
 	JWTAudience           string
+	// JWTSigningAlgs (JWT_SIGNING_ALGS): the access-token signature
+	// algorithms accepted, comma-separated. Default: ES256/384/512,
+	// RS256/384/512, PS256/384/512, EdDSA. A FAPI 2.0 deployment narrows it
+	// to PS256,ES256,EdDSA (RS256 is not part of that profile).
+	JWTSigningAlgs []string
+	// DPoP (DPOP): sender-constrained access tokens, RFC 9449 — off |
+	// optional (default) | required. optional keeps bearer tokens valid and
+	// demands the proof for a token bound to a key (cnf.jkt); required
+	// refuses everything else. An issuer's own "dpop" in JWT_ISSUERS wins.
+	DPoP string
+	// DPoPSigningAlgs (DPOP_SIGNING_ALGS): proof algorithms accepted.
+	// Default: ES256/384/512, PS256/384/512, EdDSA.
+	DPoPSigningAlgs []string
+	// DPoPProofMaxAge (DPOP_PROOF_MAX_AGE, default 60s): how old a proof's
+	// iat may be; also how long its jti is remembered.
+	DPoPProofMaxAge time.Duration
+	// DPoPNonceKeys (DPOP_NONCE_KEYS): comma-separated secrets (32+
+	// characters; first mints, all verify). When set, a proof must carry a
+	// server nonce (DPoP-Nonce), valid for DPoPNonceTTL (DPOP_NONCE_TTL,
+	// default 5m), which stops proofs minted in advance. Nonces are
+	// stateless, so every instance sharing the keys accepts them. They do
+	// not shorten the cross-instance replay window (the jti memory is per
+	// instance): DPoPProofMaxAge and load-balancer affinity do.
+	DPoPNonceKeys []string
+	DPoPNonceTTL  time.Duration
+	// DPoPBaseURLs (DPOP_BASE_URLS): the base URLs clients address this
+	// instance by (comma-separated; list the admin listener's too). A
+	// proof's htu must be one of them plus the request path. Default:
+	// BASE_URL; without either, the request's own scheme and host.
+	DPoPBaseURLs []string
+	// StateDatabaseURL (STATE_DATABASE_URL): pgauthzd's own state store — a
+	// database (or a role with its own schema) the daemon may write to,
+	// shared by all instances; never the engine's read-only role. Unset =
+	// no shared state. With it, used DPoP proofs are remembered there, so
+	// a proof accepted by one instance is refused by every other one; a
+	// store that does not answer fails such requests with 503.
+	StateDatabaseURL string
 
 	// Issuers is the resolved set of trusted issuers (the legacy single-issuer
 	// env vars plus any from JWT_ISSUERS).
@@ -577,6 +616,14 @@ func Load() (*Config, error) {
 		JWKSFile:                      env("JWKS_FILE", ""),
 		JWTIssuer:                     env("JWT_ISSUER", ""),
 		JWTAudience:                   env("JWT_AUDIENCE", ""),
+		JWTSigningAlgs:                envList("JWT_SIGNING_ALGS"),
+		DPoP:                          strings.ToLower(env("DPOP", "optional")),
+		DPoPSigningAlgs:               envList("DPOP_SIGNING_ALGS"),
+		DPoPProofMaxAge:               envDuration("DPOP_PROOF_MAX_AGE", time.Minute),
+		DPoPNonceKeys:                 envList("DPOP_NONCE_KEYS"),
+		DPoPNonceTTL:                  envDuration("DPOP_NONCE_TTL", 5*time.Minute),
+		DPoPBaseURLs:                  envList("DPOP_BASE_URLS"),
+		StateDatabaseURL:              env("STATE_DATABASE_URL", ""),
 		RequiredScope:                 env("REQUIRED_SCOPE", ""),
 		RolesClaims:                   env("JWT_ROLES_CLAIM", "roles"),
 		SearchRequiredRole:            env("SEARCH_REQUIRED_ROLE", ""),
@@ -708,6 +755,10 @@ func Load() (*Config, error) {
 	// confuse a hook's comparison. Empty is allowed (feature unused).
 	if c.DeploymentEnvironment != "" && !deploymentEnvRe.MatchString(c.DeploymentEnvironment) {
 		return nil, fmt.Errorf("DEPLOYMENT_ENVIRONMENT %q must match %s", c.DeploymentEnvironment, deploymentEnvRe.String())
+	}
+
+	if err := c.validateTokenProfile(); err != nil {
+		return nil, err
 	}
 
 	// Build the trusted-issuer list. The legacy single JWKS_URL/JWKS_FILE/
@@ -1202,3 +1253,51 @@ func (c *Config) HasAdminGate() bool {
 // ManagementListenAddr is the management listener's address (MetricsListenAddr
 // under its current name).
 func (c *Config) ManagementListenAddr() string { return c.MetricsListenAddr }
+
+// The algorithms the daemon can verify (api.SupportedSigningAlgs and
+// dpop.SupportedAlgs; repeated here because config sits below both).
+var (
+	supportedJWTAlgs  = []string{"ES256", "ES384", "ES512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "EdDSA"}
+	supportedDPoPAlgs = supportedJWTAlgs
+)
+
+// validateTokenProfile checks the algorithm lists and the DPoP settings.
+func (c *Config) validateTokenProfile() error {
+	for _, check := range []struct {
+		name      string
+		algs      []string
+		supported []string
+	}{{"JWT_SIGNING_ALGS", c.JWTSigningAlgs, supportedJWTAlgs}, {"DPOP_SIGNING_ALGS", c.DPoPSigningAlgs, supportedDPoPAlgs}} {
+		for _, a := range check.algs {
+			if !slices.Contains(check.supported, a) {
+				return fmt.Errorf("%s: unsupported algorithm %q (supported: %s)", check.name, a, strings.Join(check.supported, ", "))
+			}
+		}
+	}
+	switch c.DPoP {
+	case "off", "optional", "required":
+	default:
+		return fmt.Errorf("DPOP=%q: use off, optional or required", c.DPoP)
+	}
+	if c.DPoPProofMaxAge < time.Second || c.DPoPProofMaxAge > 10*time.Minute {
+		return fmt.Errorf("DPOP_PROOF_MAX_AGE=%s: use a duration between 1s and 10m (a proof is made for one request)", c.DPoPProofMaxAge)
+	}
+	for _, k := range c.DPoPNonceKeys {
+		if len(k) < 32 {
+			return fmt.Errorf("DPOP_NONCE_KEYS: every key needs at least 32 characters")
+		}
+	}
+	if len(c.DPoPNonceKeys) > 0 && (c.DPoPNonceTTL < 10*time.Second || c.DPoPNonceTTL > time.Hour) {
+		return fmt.Errorf("DPOP_NONCE_TTL=%s: use a duration between 10s and 1h", c.DPoPNonceTTL)
+	}
+	if len(c.DPoPBaseURLs) == 0 && c.BaseURL != "" {
+		c.DPoPBaseURLs = []string{c.BaseURL}
+	}
+	for _, b := range c.DPoPBaseURLs {
+		u, err := url.Parse(b)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("DPOP_BASE_URLS: %q is not an http(s) base URL", b)
+		}
+	}
+	return nil
+}

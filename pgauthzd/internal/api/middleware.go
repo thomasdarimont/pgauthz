@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -12,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,6 +27,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"thomasdarimont.de/authz/pgauthzd/internal/dpop"
 	"thomasdarimont.de/authz/pgauthzd/internal/metrics"
 	"thomasdarimont.de/authz/pgauthzd/internal/telemetry"
 	"thomasdarimont.de/authz/pgauthzd/pkg/issuers"
@@ -209,6 +212,12 @@ type IssuerConfig struct {
 	// issuer set is one swappable value (api.Issuers).
 	Stores     []string
 	PEPClients map[string][]string
+	// DPoP: the issuer's sender-constraining mode (off | optional |
+	// required); empty = the instance's (JWTConfig.DPoPMode). BindingDPoP:
+	// what its binding row asks for (optional | required) — it only
+	// tightens, so the mode in force is the stricter of the two.
+	DPoP        string
+	BindingDPoP string
 	// Disabled refuses every token of the issuer (a database binding's
 	// enabled=false); BindingSource says where the bindings came from;
 	// EnvStores is the environment's stores binding when a row replaced it.
@@ -260,13 +269,36 @@ type JWTConfig struct {
 	// per-app DB role — the fallback when DBRoleClaim is unset or absent from
 	// the token, for IdPs where per-client claims can't be configured.
 	ClientDBRoles map[string]string
+
+	// SigningAlgs is the allow-list of access-token signature algorithms
+	// (JWT_SIGNING_ALGS). Empty = DefaultSigningAlgs.
+	SigningAlgs []string
+	// DPoPMode is the instance's sender-constraining mode (DPOP: off |
+	// optional | required); an issuer's own `dpop` wins. Empty = optional.
+	DPoPMode string
+	// DPoP verifies the proofs. Nil = a verifier with the defaults.
+	DPoP *dpop.Verifier
+	// DPoPBaseURLs (DPOP_BASE_URLS, else BASE_URL): the base URLs clients
+	// address this instance by; a proof's htu must be one of them plus the
+	// request path. Empty = the request's own scheme and host (and, with
+	// TrustForwardedHeaders, what the proxy reports).
+	DPoPBaseURLs          []string
+	TrustForwardedHeaders bool
 }
+
+// SupportedSigningAlgs are the access-token algorithms the middleware can
+// verify; DefaultSigningAlgs is what it accepts unless JWT_SIGNING_ALGS
+// narrows it (a FAPI 2.0 deployment: PS256,ES256,EdDSA).
+var (
+	SupportedSigningAlgs = []string{"ES256", "ES384", "ES512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "EdDSA"}
+	DefaultSigningAlgs   = SupportedSigningAlgs
+)
 
 // issuerValidator holds the per-issuer JWKS cache used to verify that issuer's
 // tokens. Each trusted issuer gets its own key set and refresh state.
 type issuerValidator struct {
 	cfg  IssuerConfig
-	keys sync.Map // kid -> crypto.PublicKey (either *ecdsa.PublicKey or *rsa.PublicKey)
+	keys sync.Map // kid -> crypto.PublicKey (*ecdsa.PublicKey, *rsa.PublicKey or ed25519.PublicKey)
 	mu   sync.Mutex
 	last time.Time
 }
@@ -280,6 +312,15 @@ type JWTMiddleware struct {
 }
 
 func NewJWTMiddleware(cfg JWTConfig) *JWTMiddleware {
+	if len(cfg.SigningAlgs) == 0 {
+		cfg.SigningAlgs = DefaultSigningAlgs
+	}
+	if cfg.DPoPMode == "" {
+		cfg.DPoPMode = dpop.ModeOptional
+	}
+	if cfg.DPoP == nil {
+		cfg.DPoP = dpop.New(dpop.Config{})
+	}
 	m := &JWTMiddleware{cfg: cfg, set: cfg.Set}
 	if m.set == nil {
 		configs := cfg.Issuers
@@ -319,22 +360,45 @@ func (m *JWTMiddleware) Middleware(next http.Handler) http.Handler {
 				return
 			}
 			metrics.JWTFailures.WithLabelValues("missing").Inc()
-			writeUnauthorized(w, r)
+			m.unauthorized(w, r, m.cfg.DPoPMode, nil)
 			return
 		}
 
+		// Two schemes: Bearer, and DPoP for a sender-constrained token
+		// presented with its proof (RFC 9449 §7.1).
 		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+		viaDPoP := false
 		if tokenStr == authHeader {
-			metrics.JWTFailures.WithLabelValues("malformed").Inc()
-			writeUnauthorized(w, r)
-			return
+			if len(authHeader) > 5 && strings.EqualFold(authHeader[:5], "DPoP ") {
+				tokenStr, viaDPoP = strings.TrimSpace(authHeader[5:]), true
+			} else {
+				metrics.JWTFailures.WithLabelValues("malformed").Inc()
+				m.unauthorized(w, r, m.cfg.DPoPMode, nil)
+				return
+			}
 		}
 
 		claims, err := m.verifyToken(tokenStr)
 		if err != nil {
 			slog.Debug("JWT verification failed", "error", err)
 			metrics.JWTFailures.WithLabelValues("invalid_token").Inc()
-			writeUnauthorized(w, r)
+			m.unauthorized(w, r, m.cfg.DPoPMode, nil)
+			return
+		}
+
+		// Sender constraining: the token's issuer decides the mode.
+		mode := m.dpopMode(claimString(claims, "iss"))
+		if derr := m.checkSenderConstraint(w, r, mode, viaDPoP, tokenStr, claims); derr != nil {
+			metrics.JWTFailures.WithLabelValues("dpop_" + derr.Reason).Inc()
+			if derr.Unavailable {
+				// Not the caller's fault and not a verdict on the proof.
+				slog.Warn("DPoP proof could not be checked", "error", derr)
+				w.Header().Set("Retry-After", "1")
+				writeErrorFor(w, r, http.StatusServiceUnavailable, "the DPoP replay store is unavailable")
+				return
+			}
+			slog.Debug("DPoP check failed", "error", derr)
+			m.unauthorized(w, r, mode, derr)
 			return
 		}
 
@@ -436,6 +500,101 @@ func (m *JWTMiddleware) deriveSubject(claims jwt.MapClaims) (subjectType, subjec
 	return m.cfg.ActorSubjectType, actor, subjectType, subjectID
 }
 
+// dpopMode is the mode for an issuer's tokens: the environment entry's,
+// else the instance's — tightened by the issuer's binding row when that
+// asks for more. Read from the issuer set, so a changed row applies with
+// the reload that brings it.
+func (m *JWTMiddleware) dpopMode(issuer string) string {
+	return m.set.current().dpopMode(issuer, m.cfg.DPoPMode)
+}
+
+// checkSenderConstraint applies RFC 9449 §7 to a verified access token:
+//
+//	off       the DPoP scheme is not understood; cnf.jkt is ignored
+//	optional  a bearer token stays a bearer token, but a token bound to a
+//	          key (cnf.jkt) is only accepted with its proof — presented as
+//	          Bearer it would be the downgrade the binding exists to stop
+//	required  only bound tokens with a valid proof
+//
+// On success for a DPoP request the response may carry a fresh DPoP-Nonce.
+func (m *JWTMiddleware) checkSenderConstraint(w http.ResponseWriter, r *http.Request, mode string, viaDPoP bool, token string, claims jwt.MapClaims) *dpop.Error {
+	jkt := ""
+	if cnf, ok := claims["cnf"].(map[string]any); ok {
+		jkt, _ = cnf["jkt"].(string)
+	}
+	if mode == dpop.ModeOff {
+		if viaDPoP {
+			return &dpop.Error{Code: "invalid_request", Reason: "scheme", Detail: "the DPoP scheme is not enabled for this issuer"}
+		}
+		return nil
+	}
+	if !viaDPoP {
+		switch {
+		case mode == dpop.ModeRequired:
+			return &dpop.Error{Code: "invalid_token", Reason: "required", Detail: "a DPoP-bound access token and its proof are required"}
+		case jkt != "":
+			return &dpop.Error{Code: "invalid_token", Reason: "required", Detail: "this access token is bound to a key: present it with the DPoP scheme and a proof"}
+		}
+		return nil
+	}
+	proofs := r.Header.Values("DPoP")
+	if len(proofs) != 1 {
+		return &dpop.Error{Code: "invalid_dpop_proof", Reason: "proof", Detail: "exactly one DPoP header is required"}
+	}
+	res, err := m.cfg.DPoP.Verify(dpop.Request{
+		Proof: proofs[0], Method: r.Method, URLs: m.requestURLs(r), AccessToken: token, JKT: jkt, Context: r.Context(),
+	})
+	if err != nil {
+		var derr *dpop.Error
+		if errors.As(err, &derr) {
+			return derr
+		}
+		return &dpop.Error{Code: "invalid_dpop_proof", Reason: "proof", Detail: err.Error()}
+	}
+	if res.NonceStale {
+		w.Header().Set("DPoP-Nonce", m.cfg.DPoP.Nonce())
+	}
+	return nil
+}
+
+// requestURLs lists the URLs this request may have been addressed to, for
+// the proof's htu: each configured base URL plus the path, or — with none
+// configured — what the request itself (and a trusted proxy) says.
+func (m *JWTMiddleware) requestURLs(r *http.Request) []string {
+	path := r.URL.EscapedPath()
+	if len(m.cfg.DPoPBaseURLs) == 0 {
+		return []string{requestBaseURL(r, m.cfg.TrustForwardedHeaders) + path}
+	}
+	out := make([]string, 0, len(m.cfg.DPoPBaseURLs))
+	for _, base := range m.cfg.DPoPBaseURLs {
+		out = append(out, strings.TrimRight(base, "/")+path)
+	}
+	return out
+}
+
+// unauthorized answers 401 with the challenges of the schemes the mode
+// accepts (RFC 9449 §7.1: both when both are). A DPoP failure names its
+// error; a nonce demand carries the nonce to use.
+func (m *JWTMiddleware) unauthorized(w http.ResponseWriter, r *http.Request, mode string, derr *dpop.Error) {
+	h := w.Header()
+	if mode != dpop.ModeRequired {
+		h.Add("WWW-Authenticate", `Bearer realm="pgauthz"`)
+	}
+	if mode != dpop.ModeOff {
+		challenge := `DPoP realm="pgauthz", algs="` + strings.Join(m.cfg.DPoP.Algs(), " ") + `"`
+		if derr != nil {
+			challenge += `, error="` + derr.Code + `", error_description="` + strings.NewReplacer(`"`, "'", `\`, "/").Replace(derr.Detail) + `"`
+		}
+		h.Add("WWW-Authenticate", challenge)
+		// Hand out a nonce with every challenge, not only on use_dpop_nonce:
+		// the client's next attempt then needs no extra round trip.
+		if n := m.cfg.DPoP.Nonce(); n != "" {
+			h.Set("DPoP-Nonce", n)
+		}
+	}
+	writeErrorFor(w, r, http.StatusUnauthorized, "invalid or missing authorization token")
+}
+
 func (m *JWTMiddleware) verifyToken(tokenStr string) (jwt.MapClaims, error) {
 	v, err := m.pickValidator(tokenStr)
 	if err != nil {
@@ -443,7 +602,7 @@ func (m *JWTMiddleware) verifyToken(tokenStr string) (jwt.MapClaims, error) {
 	}
 
 	parserOpts := []jwt.ParserOption{
-		jwt.WithValidMethods([]string{"ES256", "ES384", "ES512", "RS256", "RS384", "RS512"}),
+		jwt.WithValidMethods(m.cfg.SigningAlgs),
 	}
 	if v.cfg.Issuer != "" {
 		parserOpts = append(parserOpts, jwt.WithIssuer(v.cfg.Issuer))
@@ -539,6 +698,7 @@ type jwkKey struct {
 	// RSA fields
 	N string `json:"n"`
 	E string `json:"e"`
+	// OKP (Ed25519) uses crv and x.
 }
 
 func (v *issuerValidator) fetchJWKS() error {
@@ -583,6 +743,13 @@ func (v *issuerValidator) fetchJWKS() error {
 				continue
 			}
 			v.keys.Store(k.KID, pub)
+		case "OKP":
+			x, err := base64.RawURLEncoding.DecodeString(k.X)
+			if k.Crv != "Ed25519" || err != nil || len(x) != ed25519.PublicKeySize {
+				slog.Warn("skipping invalid OKP JWK (Ed25519 is the supported curve)", "kid", k.KID, "crv", k.Crv)
+				continue
+			}
+			v.keys.Store(k.KID, ed25519.PublicKey(x))
 		default:
 			slog.Warn("skipping unsupported key type", "kid", k.KID, "kty", k.KTY)
 		}

@@ -774,6 +774,11 @@ func (h *Handler) adminSetIssuerBinding(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	b.Alias = alias
+	b.DPoP = strings.ToLower(strings.TrimSpace(b.DPoP))
+	if err := issuers.ValidBindingDPoP(b.DPoP); err != nil {
+		writeBadRequest(w, err.Error())
+		return
+	}
 	if alias != "" {
 		if other := h.resolveIssuer(r.Context(), a, alias); other != "" && other != b.Issuer {
 			writeBadRequest(w, "alias "+alias+" already names issuer "+other)

@@ -244,3 +244,57 @@ func TestMergeGroupIssuerHosts(t *testing.T) {
 		t.Fatalf("unrestricted: %d %v", len(m), p)
 	}
 }
+
+// A binding row's DPoP mode (migration 0032) travels with the merge, for an
+// environment issuer and for a group issuer alike; a row asking for "off"
+// is rejected like any other invalid binding.
+func TestMergeBindingDPoP(t *testing.T) {
+	env := []Issuer{
+		{Issuer: "https://corp", Audience: "api", JWKSURL: "https://corp/jwks", DPoP: "optional"},
+		{Issuer: "https://plain", Audience: "api", JWKSURL: "https://plain/jwks"},
+		{Issuer: "https://lax", Audience: "api", JWKSURL: "https://lax/jwks"},
+	}
+	rows := []Binding{
+		{Issuer: "https://corp", Enabled: true, DPoP: "required"},
+		{Issuer: "https://plain", Enabled: true},
+		{Issuer: "https://lax", Enabled: true, DPoP: "off"},
+		{Issuer: "https://tenant.idp.example", Enabled: true, StoreGroup: "g", Stores: []string{"g1"},
+			JWKSURL: "https://tenant.idp.example/jwks", Audience: "api", DPoP: "required"},
+	}
+	merged, problems := MergeWith(env, rows, MergeOptions{})
+	by := map[string]Issuer{}
+	for _, m := range merged {
+		by[m.Issuer] = m
+	}
+	if c := by["https://corp"]; c.DPoP != "optional" || c.BindingDPoP != "required" || c.BindingSource != "db" {
+		t.Errorf("corp: env mode %q, binding mode %q, source %q", c.DPoP, c.BindingDPoP, c.BindingSource)
+	}
+	if p := by["https://plain"]; p.DPoP != "" || p.BindingDPoP != "" {
+		t.Errorf("plain: %q / %q", p.DPoP, p.BindingDPoP)
+	}
+	// the "off" row is not applied: the issuer keeps its environment bindings
+	if l := by["https://lax"]; l.BindingDPoP != "" || l.BindingSource != "env" {
+		t.Errorf("lax: binding mode %q, source %q", l.BindingDPoP, l.BindingSource)
+	}
+	if g := by["https://tenant.idp.example"]; g.BindingDPoP != "required" || g.AnchorSource != "db" {
+		t.Errorf("group issuer: %+v", g)
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "https://lax") || !strings.Contains(problems[0], "never switch it off") {
+		t.Errorf("problems = %v", problems)
+	}
+}
+
+func TestStricterDPoP(t *testing.T) {
+	for _, tc := range [][3]string{
+		{"optional", "required", "required"}, {"required", "optional", "required"},
+		{"off", "optional", "optional"}, {"off", "", "off"}, {"", "required", "required"},
+		{"optional", "", "optional"}, {"required", "nonsense", "required"},
+	} {
+		if got := StricterDPoP(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("StricterDPoP(%q, %q) = %q, want %q", tc[0], tc[1], got, tc[2])
+		}
+	}
+	if ValidBindingDPoP("required") != nil || ValidBindingDPoP("") != nil || ValidBindingDPoP("off") == nil || ValidBindingDPoP("always") == nil {
+		t.Error("ValidBindingDPoP: optional/required/empty only")
+	}
+}

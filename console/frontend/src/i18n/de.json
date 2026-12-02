@@ -1258,5 +1258,11 @@
   "alias: stands for the issuer URL in the admin API, pgauthzctl and sign-in links": "Alias: steht in Admin-API, pgauthzctl und Anmeldelinks für die Issuer-URL",
   "{a}–{b} of {n}": "{a}–{b} von {n}",
   "every issuer": "alle Issuer",
-  "Every change to the bindings (authz.issuer_bindings_audit), newest first: the row as it was after the change, or before a removal. A store group's issuer admins see the rows written while an issuer belonged to their group.": "Jede Änderung an den Bindungen (authz.issuer_bindings_audit), neueste zuerst: die Zeile, wie sie nach der Änderung war, oder vor einer Entfernung. Die Issuer-Admins einer Store-Gruppe sehen die Zeilen, die geschrieben wurden, während ein Issuer zu ihrer Gruppe gehörte."
+  "Every change to the bindings (authz.issuer_bindings_audit), newest first: the row as it was after the change, or before a removal. A store group's issuer admins see the rows written while an issuer belonged to their group.": "Jede Änderung an den Bindungen (authz.issuer_bindings_audit), neueste zuerst: die Zeile, wie sie nach der Änderung war, oder vor einer Entfernung. Die Issuer-Admins einer Store-Gruppe sehen die Zeilen, die geschrieben wurden, während ein Issuer zu ihrer Gruppe gehörte.",
+  "Sender-constrained tokens (DPoP)": "Absendergebundene Tokens (DPoP)",
+  "Whether this issuer's access tokens must be bound to a key of the client (DPoP, RFC 9449) and presented with a proof. A binding can only ask for more than the instance does: optional accepts bearer tokens and demands the proof for bound ones, required refuses bearer tokens. Empty: as the instance says.": "Ob die Access-Tokens dieses Issuers an einen Schlüssel des Clients gebunden (DPoP, RFC 9449) und mit einem Nachweis vorgelegt werden müssen. Eine Bindung kann nur mehr verlangen als die Instanz: optional akzeptiert Bearer-Tokens und verlangt den Nachweis für gebundene, erforderlich lehnt Bearer-Tokens ab. Leer: wie die Instanz vorgibt.",
+  "as the instance": "wie die Instanz",
+  "sender-constrained tokens (DPoP) asked for by this binding": "von dieser Bindung verlangte absendergebundene Tokens (DPoP)",
+  "optional": "optional",
+  "required": "erforderlich"
 }

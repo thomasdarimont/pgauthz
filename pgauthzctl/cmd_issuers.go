@@ -103,9 +103,9 @@ func (s *dbIssuerStore) set(ctx context.Context, b issuerBinding, by string) (in
 		audiences = []string{}
 	}
 	err := s.exec().QueryRow(ctx, `SELECT authz.set_issuer_binding($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8,
-	                                  p_store_group => $9, p_jwks_url => $10, p_audience => $11, p_audiences => $12, p_admin => $13::jsonb, p_alias => $14)`,
+	                                  p_store_group => $9, p_jwks_url => $10, p_audience => $11, p_audiences => $12, p_admin => $13::jsonb, p_alias => $14, p_dpop => $15)`,
 		b.Issuer, b.Stores, b.DBRoles, string(cdr), string(pep), b.Enabled, desc, by,
-		nz(b.StoreGroup), nz(b.JWKSURL), nz(b.Audience), audiences, admin, nz(b.Alias)).Scan(&rev)
+		nz(b.StoreGroup), nz(b.JWKSURL), nz(b.Audience), audiences, admin, nz(b.Alias), nz(b.DPoP)).Scan(&rev)
 	return rev, err
 }
 
@@ -169,6 +169,7 @@ func (s *apiIssuerStore) close(context.Context) {}
 type issuerBinding struct {
 	Issuer        string              `json:"issuer"`
 	Alias         string              `json:"alias,omitempty"` // a short handle for the issuer (0031)
+	DPoP          string              `json:"dpop,omitempty"`  // sender-constrained tokens (0032): optional | required; a row only tightens
 	Stores        []string            `json:"stores"`
 	DBRoles       []string            `json:"db_roles"`
 	ClientDBRoles map[string]string   `json:"client_db_roles"`
@@ -192,7 +193,7 @@ type issuerBinding struct {
 func readIssuerBindings(ctx context.Context, conn *pgx.Conn) ([]issuerBinding, error) {
 	rows, err := conn.Query(ctx, `
 		SELECT issuer, CASE WHEN store_group IS NULL THEN stores ELSE '{}'::text[] END, db_roles, client_db_roles, pep_clients, enabled, coalesce(description, ''),
-		       created_at, coalesce(created_by, ''), updated_at, coalesce(updated_by, ''), coalesce(alias, ''),
+		       created_at, coalesce(created_by, ''), updated_at, coalesce(updated_by, ''), coalesce(alias, ''), coalesce(dpop, ''),
 		       coalesce(store_group, ''), coalesce(jwks_url, ''), coalesce(audience, ''), audiences, admin
 		  FROM authz.list_issuer_bindings()`)
 	if err != nil {
@@ -204,7 +205,7 @@ func readIssuerBindings(ctx context.Context, conn *pgx.Conn) ([]issuerBinding, e
 		var b issuerBinding
 		var admin []byte
 		if err := rows.Scan(&b.Issuer, &b.Stores, &b.DBRoles, &b.ClientDBRoles, &b.PEPClients, &b.Enabled, &b.Description,
-			&b.CreatedAt, &b.CreatedBy, &b.UpdatedAt, &b.UpdatedBy, &b.Alias, &b.StoreGroup, &b.JWKSURL, &b.Audience, &b.Audiences, &admin); err != nil {
+			&b.CreatedAt, &b.CreatedBy, &b.UpdatedAt, &b.UpdatedBy, &b.Alias, &b.DPoP, &b.StoreGroup, &b.JWKSURL, &b.Audience, &b.Audiences, &admin); err != nil {
 			return nil, err
 		}
 		if len(admin) > 0 && string(admin) != "[]" {
@@ -282,8 +283,12 @@ func cmdIssuersList(args []string) error {
 		if b.Alias != "" {
 			name = b.Alias + " = " + b.Issuer
 		}
-		fmt.Printf("  %-50s %-9s stores=%s db_roles=%s clients=%d pep_clients=%d  (updated %s by %s)\n",
-			name, state, stores, orDash(strings.Join(b.DBRoles, ",")), len(b.ClientDBRoles), len(b.PEPClients),
+		dpop := ""
+		if b.DPoP != "" {
+			dpop = " dpop=" + b.DPoP
+		}
+		fmt.Printf("  %-50s %-9s stores=%s db_roles=%s clients=%d pep_clients=%d%s  (updated %s by %s)\n",
+			name, state, stores, orDash(strings.Join(b.DBRoles, ",")), len(b.ClientDBRoles), len(b.PEPClients), dpop,
 			fmtTime(b.UpdatedAt), b.UpdatedBy)
 		if b.Description != "" {
 			fmt.Printf("  %-50s %s\n", "", b.Description)

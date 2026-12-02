@@ -69,6 +69,16 @@ type Issuer struct {
 	// beyond the issuer's Stores binding. Everything not listed is
 	// self-subject: the token's subject is authoritative.
 	PEPClients map[string][]string `json:"pep_clients"`
+	// DPoP is the issuer's sender-constraining mode (RFC 9449): "off" (the
+	// DPoP scheme is refused), "optional" (bearer tokens stay valid; a
+	// token bound to a key needs its proof) or "required" (only DPoP-bound
+	// tokens). Empty = the instance's mode (DPOP). Environment only.
+	DPoP string `json:"dpop,omitempty"`
+	// BindingDPoP is the mode the issuer's binding row asks for (migration
+	// 0032): "optional" or "required". A row only tightens — the mode in
+	// force is the stricter of this and what the environment says
+	// (StricterDPoP).
+	BindingDPoP string `json:"binding_dpop,omitempty"`
 	// Disabled refuses every token of the issuer while its trust stays
 	// configured — a database binding's `enabled = false` (incident
 	// response: pause an identity provider without a deploy).
@@ -249,6 +259,9 @@ type Binding struct {
 	Audience   string     `json:"audience,omitempty"`
 	Audiences  []string   `json:"audiences,omitempty"`
 	Admin      AdminRules `json:"admin,omitempty"`
+	// DPoP: the sender-constraining mode the row asks for — "optional" or
+	// "required"; empty = as the instance says. Never "off": a row tightens.
+	DPoP string `json:"dpop,omitempty"`
 	// CreatedAt/By: the row's first write; UpdatedAt/By: its last (a replace
 	// keeps the former). Read-only: a PUT carries them without effect.
 	CreatedAt time.Time `json:"created_at,omitempty"`
@@ -296,12 +309,42 @@ func Covered(pattern string, within []string) bool {
 	return false
 }
 
+// ValidBindingDPoP checks the mode a binding row may carry: it tightens
+// sender constraining ("optional", "required") or says nothing ("").
+func ValidBindingDPoP(mode string) error {
+	switch mode {
+	case "", "optional", "required":
+		return nil
+	case "off":
+		return fmt.Errorf(`dpop "off": a binding may tighten sender constraining (optional, required), never switch it off`)
+	}
+	return fmt.Errorf("invalid dpop mode %q (optional or required)", mode)
+}
+
+// StricterDPoP returns the stricter of two modes (off < optional <
+// required); an empty or unknown mode counts as the other one.
+func StricterDPoP(a, b string) string {
+	rank := map[string]int{"off": 1, "optional": 2, "required": 3}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}
+
 // ValidateBindings checks an issuer's bindings: anchored patterns compile,
 // client maps are well formed, and every PEP client's store patterns are
 // covered by the stores binding when one exists (assertion cannot widen
 // where tokens may ask — ADR 0014). The anchors (audience, keys) are the
 // environment's business and checked by the daemon's configuration.
 func ValidateBindings(iss Issuer) error {
+	switch iss.DPoP {
+	case "", "off", "optional", "required":
+	default:
+		return fmt.Errorf("invalid dpop mode %q (off, optional or required)", iss.DPoP)
+	}
+	if err := ValidBindingDPoP(iss.BindingDPoP); err != nil {
+		return err
+	}
 	for _, p := range iss.Stores {
 		if _, err := Anchored(p); err != nil {
 			return fmt.Errorf("invalid store pattern %q: %w", p, err)
@@ -583,6 +626,7 @@ func MergeWith(env []Issuer, rows []Binding, opts MergeOptions) (merged []Issuer
 			cand.Stores, cand.DBRoles = row.Stores, row.DBRoles
 			cand.ClientDBRoles, cand.PEPClients = row.ClientDBRoles, row.PEPClients
 			cand.Disabled = !row.Enabled
+			cand.BindingDPoP = row.DPoP
 			cand.BindingSource = "db"
 			cand.StoreGroup = row.StoreGroup
 			cand.AnchorSource = "env"
@@ -614,7 +658,7 @@ func MergeWith(env []Issuer, rows []Binding, opts MergeOptions) (merged []Issuer
 		}
 		cand := Issuer{Issuer: iss, Alias: rowAlias(iss, row.Alias), Audience: row.Audience, Audiences: row.Audiences, JWKSURL: row.JWKSURL,
 			Stores: row.Stores, DBRoles: row.DBRoles, ClientDBRoles: row.ClientDBRoles, PEPClients: row.PEPClients,
-			Disabled: !row.Enabled, BindingSource: "db", AnchorSource: "db", StoreGroup: row.StoreGroup, Admin: row.Admin}
+			Disabled: !row.Enabled, BindingSource: "db", AnchorSource: "db", StoreGroup: row.StoreGroup, Admin: row.Admin, BindingDPoP: row.DPoP}
 		switch {
 		case row.Audience == "" && len(row.Audiences) == 0:
 			problems = append(problems, fmt.Sprintf("issuer %q: group issuer ignored: no audience", iss))

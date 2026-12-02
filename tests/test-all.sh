@@ -62,6 +62,11 @@ echo ""
 run_tests "$SCRIPT_DIR/test-concurrency.sh"
 
 echo ""
+echo "==> Running pgauthzd state store tests (database-backed, mandatory)..."
+echo ""
+run_tests "$SCRIPT_DIR/test-pgauthzd-state.sh"
+
+echo ""
 echo "==> Running console Go tests (database-backed, mandatory)..."
 echo ""
 run_tests "$SCRIPT_DIR/test-console-go.sh"

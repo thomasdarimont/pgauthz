@@ -24,9 +24,11 @@ import (
 	"thomasdarimont.de/authz/pgauthzd/internal/authz"
 	"thomasdarimont.de/authz/pgauthzd/internal/config"
 	"thomasdarimont.de/authz/pgauthzd/internal/decisionlog"
+	"thomasdarimont.de/authz/pgauthzd/internal/dpop"
 	"thomasdarimont.de/authz/pgauthzd/internal/metrics"
 	"thomasdarimont.de/authz/pgauthzd/internal/opabackend"
 	"thomasdarimont.de/authz/pgauthzd/internal/pgbackend"
+	"thomasdarimont.de/authz/pgauthzd/internal/statestore"
 	"thomasdarimont.de/authz/pgauthzd/internal/telemetry"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -166,6 +168,20 @@ func Run(name, version string) error {
 		}
 		startIssuerReloader(ctx, pgb, cfg.Issuers, cfg.MergeOptions(), issuerSet, time.Duration(cfg.IssuersPollInterval)*time.Second)
 	}
+	// pgauthzd's own state store (STATE_DATABASE_URL): what the instances
+	// have to share — today the DPoP proofs already used.
+	var state *statestore.Store
+	var sharedProofs dpop.ReplayStore
+	if cfg.StateDatabaseURL != "" {
+		if state, err = statestore.Open(ctx, cfg.StateDatabaseURL); err != nil {
+			return err
+		}
+		defer state.Close()
+		sharedProofs = state
+		slog.Info("state store", "schema", statestore.Schema, "dpop_replay", "shared across instances")
+	} else if cfg.DPoP != dpop.ModeOff {
+		slog.Info("DPoP replay protection is per instance (no STATE_DATABASE_URL)")
+	}
 	jwtMW := api.NewJWTMiddleware(api.JWTConfig{
 		Issuers:            api.IssuerConfigsFrom(cfg.Issuers),
 		Set:                issuerSet,
@@ -179,6 +195,12 @@ func Run(name, version string) error {
 		SubjectTypeDefault: cfg.SubjectTypeDefault,
 		ActorClaim:         cfg.ActorClaim,
 		ActorSubjectType:   cfg.ActorSubjectType,
+		SigningAlgs:        cfg.JWTSigningAlgs,
+		DPoPMode:           cfg.DPoP,
+		DPoP: dpop.New(dpop.Config{Algs: cfg.DPoPSigningAlgs, MaxAge: cfg.DPoPProofMaxAge,
+			NonceKeys: cfg.DPoPNonceKeys, NonceTTL: cfg.DPoPNonceTTL, Shared: sharedProofs}),
+		DPoPBaseURLs:          cfg.DPoPBaseURLs,
+		TrustForwardedHeaders: cfg.TrustForwardedHeaders,
 	})
 
 	// Build the listeners.
@@ -215,6 +237,11 @@ func Run(name, version string) error {
 	dlogOpt := api.WithDecisionLog(dlog)
 	verOpt := api.WithVersion(version)
 	issOpt := api.WithIssuers(issuerSet)
+	if state != nil {
+		// readiness follows the state store: requests that need it fail closed
+		withIssuers := issOpt
+		issOpt = func(h *api.Handler) { withIssuers(h); api.WithStateStore(state)(h) }
+	}
 	if dlog.Enabled() {
 		// OPA-fronted decisions carry the policy/bundle revisions: ask OPA for
 		// provenance on every query only when there is a log to put it in.

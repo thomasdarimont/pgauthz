@@ -9,6 +9,42 @@ pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- **DPoP sender-constrained access tokens** (RFC 9449,
+  [ADR 0018](docs/adr/0018-dpop-sender-constrained-tokens.md)). pgauthzd
+  accepts `Authorization: DPoP <token>` with a proof in the `DPoP` header
+  and checks it against the token's `cnf.jkt`. `DPOP=off|optional|required`
+  (default `optional`: bearer tokens unchanged, a bound token needs its
+  proof), `"dpop"` per issuer in `JWT_ISSUERS`. Proof replays are refused
+  per instance (`jti`, in memory) and, with the state store below, by
+  every instance. Optional stateless server nonces (`DPOP_NONCE_KEYS`)
+  stop proofs minted in advance. `DPOP_BASE_URLS` names the URLs a proof
+  may be made for. See pgauthzd/README.md → Authentication.
+- **DPoP mode per binding row** (migration `0032`,
+  `set_issuer_binding(… p_dpop)`, the admin API's `dpop`, the console's
+  Issuers form, `pgauthzctl issuers`): `optional` or `required`. A row only
+  tightens — the stricter of row and environment applies — so group
+  issuers get a mode and a tenant can require DPoP for its own provider.
+  `GET /pgauthz/v1/issuers` reports the mode in force as `dpop`.
+- **pgauthzd state store** (`STATE_DATABASE_URL`): a database of the
+  daemon's own for what its instances have to share, first the DPoP proofs
+  already used (schema `pgauthzd_state`, created at start). A store that
+  does not answer fails DPoP requests with 503 and readiness.
+- **Console as a DPoP client** (`DPOP_ENABLED`): a key per session, the
+  token request and refresh carry its proof, and the session's token is
+  presented to pgauthzd with a proof (Issuers tab over the admin API, the
+  Test tab's "as me" check), so the console works against a pgauthzd with
+  `DPOP=required`. A DPoP refusal by pgauthzd is logged with its reason
+  and the setting to change; the error box shows that only with
+  `ERROR_DETAILS_ENABLED=true`.
+- **PS256/384/512 and EdDSA access tokens**; `JWT_SIGNING_ALGS` narrows the
+  accepted algorithms (FAPI 2.0: `PS256,ES256,EdDSA`).
+- **`pgauthzadm/oauthclient`**: private_key_jwt client credentials and DPoP
+  proofs for Go clients, standard library only. `pgauthzctl --server` uses
+  it: `--token-url`, `--client-id`, `--signing-key` obtain the token,
+  `--dpop` binds it to a key of the run.
+- **`tests/test-dpop-keycloak.sh`**: the exchange against a real Keycloak
+  (CI job `dpop-keycloak-test`). **`tests/test-pgauthzd-state.sh`**: the
+  state store against the stack's PostgreSQL, part of `tests/test-all.sh`.
 - **`pgauthzctl model test --server`**: fixture tests over the admin API.
   `POST /pgauthz/v1/admin/models/test` takes the `tests.authz.yaml` text
   (plus the OpenFGA model a `model_file` parsed to, or a `store` to test)

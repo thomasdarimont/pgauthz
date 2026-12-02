@@ -77,6 +77,8 @@ With OPA overlay: Application → pgauthzd (validates JWT) → OPA (Rego policy-
 ./tests/test-authzen.sh  # AuthZEN API tests
 ./tests/test-conformance.sh  # OpenID conformance suite AuthZEN PDP plans (Docker, minutes; conformance/)
 ./tests/test-concurrency.sh # two-session locking tests (type removal vs writer, partial preconditions)
+./tests/test-dpop-keycloak.sh # DPoP + private_key_jwt against a throwaway Keycloak (Docker; or KEYCLOAK_DPOP_TEST_URL); CI job dpop-keycloak-test
+./tests/test-pgauthzd-state.sh # pgauthzd's state store against the stack's PostgreSQL (own database; part of test-all.sh)
 ./tests/test-console-go.sh  # console Go tests against the DB (race tests mandatory; fixture store console_gotest)
 ./tests/test-console-ui.sh  # console browser tests (Playwright) against a running ./start.sh --console-local; skips without one
 ./tests/test-deploy-compose.sh # the deploy/compose deployment end to end (needs the pgauthz-pgauthzd/-migrations/-console images)

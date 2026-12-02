@@ -6,7 +6,10 @@ export class ApiError extends Error {
   constructor(status, body) {
     // the reference (request_id) names the request in the BFF's and pgauthzd's logs:
     // kept in the message so every error box, copied or screenshotted, carries it
-    super((body?.error ?? body?.message ?? `HTTP ${status}`) + (body?.request_id ? ` (ref ${body.request_id})` : ''));
+    super(
+      (body?.error ?? body?.message ?? `HTTP ${status}`) +
+        (body?.request_id ? ` (ref ${body.request_id})` : ''),
+    );
     this.status = status;
     this.requestId = body?.request_id;
     this.required = body?.required;
@@ -39,7 +42,8 @@ export const api = {
   me: () => call('api/me', undefined, { allow: [401] }),
   version: () => call('api/version'),
   login: (next, issuer) => {
-    location.href = 'auth/login?next=' + enc(next ?? location.pathname) + (issuer ? '&issuer=' + enc(issuer) : '');
+    location.href =
+      'auth/login?next=' + enc(next ?? location.pathname) + (issuer ? '&issuer=' + enc(issuer) : '');
   },
   logout: () => {
     location.href = 'auth/logout';
@@ -49,7 +53,8 @@ export const api = {
 
   /** @returns {Promise<import('./types.js').StoreList>} */
   stores: () => call('api/stores'),
-  createStore: (name, description, group) => call('api/stores', group === undefined ? { name, description } : { name, description, group }),
+  createStore: (name, description, group) =>
+    call('api/stores', group === undefined ? { name, description } : { name, description, group }),
   adoptStore: (store) => call(`api/stores/${enc(store)}/adopt`, {}),
   deleteStore: (store, confirm, purgeAudit, purgeDecisions) =>
     call(`api/stores/${enc(store)}/delete`, {
@@ -181,7 +186,8 @@ export const api = {
     call(`api/platform/groups?q=${enc(p.q ?? '')}&limit=${p.limit ?? 25}&offset=${p.offset ?? 0}`),
   groupNames: (q = '', limit = 20) => call(`api/platform/groups/names?q=${enc(q)}&limit=${limit}`),
   groupCreate: (name, description) => call('api/platform/groups', { name, description }),
-  groupUpdate: (group, description) => call(`api/platform/groups/${enc(group)}`, { description }, { method: 'PUT' }),
+  groupUpdate: (group, description) =>
+    call(`api/platform/groups/${enc(group)}`, { description }, { method: 'PUT' }),
   groupDelete: (group) => call(`api/platform/groups/${enc(group)}/delete`, {}),
   groupAccess: (group) => call(`api/platform/groups/${enc(group)}/access`),
   groupAccessAdd: (group, a) => call(`api/platform/groups/${enc(group)}/access`, a),
@@ -189,16 +195,20 @@ export const api = {
   storeGroupSet: (store, group) => call(`api/stores/${enc(store)}/group`, { group }, { method: 'PUT' }),
   groupConsumers: (group) => call(`api/platform/groups/${enc(group)}/consumers`),
   groupConsumerGrant: (group, consumer) => call(`api/platform/groups/${enc(group)}/consumers`, { consumer }),
-  groupConsumerRevoke: (group, consumer) => call(`api/platform/groups/${enc(group)}/consumers/revoke`, { consumer }),
+  groupConsumerRevoke: (group, consumer) =>
+    call(`api/platform/groups/${enc(group)}/consumers/revoke`, { consumer }),
   platformIssuers: () => call('api/platform/issuers'),
   /** @returns {Promise<import('./types.js').IssuerAuditPage>} */
   platformIssuersAudit: (p = {}) => call(`api/platform/issuers/audit?${new URLSearchParams(p)}`),
   /** @param {import('./types.js').IssuerBinding} b */
   platformIssuerSave: (b) => call('api/platform/issuers', b, { method: 'PUT' }),
-  platformIssuerDelete: (issuer, store_group = '') => call('api/platform/issuers/delete', store_group ? { issuer, store_group } : { issuer }),
-  platformIssuerDiscover: (issuer, url) => call(`api/platform/issuers/discover?issuer=${enc(issuer)}${url ? '&url=' + enc(url) : ''}`),
+  platformIssuerDelete: (issuer, store_group = '') =>
+    call('api/platform/issuers/delete', store_group ? { issuer, store_group } : { issuer }),
+  platformIssuerDiscover: (issuer, url) =>
+    call(`api/platform/issuers/discover?issuer=${enc(issuer)}${url ? '&url=' + enc(url) : ''}`),
   platformIssuerSignin: (b) => call('api/platform/issuers/signin', b, { method: 'PUT' }),
-  platformIssuerSigninDelete: (issuer, store_group) => call('api/platform/issuers/signin/delete', { issuer, store_group }),
+  platformIssuerSigninDelete: (issuer, store_group) =>
+    call('api/platform/issuers/signin/delete', { issuer, store_group }),
   /** @returns {Promise<import('./types.js').PoliciesResponse>} */
   policies: (store) => call(`api/stores/${enc(store)}/policies`),
   /** @returns {Promise<import('./types.js').NamespacesResponse>} */

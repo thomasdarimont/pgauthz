@@ -29,6 +29,7 @@ type issuerSet struct {
 	stores     map[string][]*regexp.Regexp  // issuer -> store patterns (absent = unrestricted)
 	pepClients map[string]map[string][]*regexp.Regexp
 	disabled   map[string]bool
+	dpop       map[string][2]string        // issuer -> {environment mode, binding row's mode}
 	admin      map[string][]*compiledAdmin // issuer -> management rules, in order (environment only)
 }
 
@@ -73,7 +74,7 @@ func (s *Issuers) Revision() int64 { return s.current().revision }
 func (s *Issuers) Configs() []IssuerConfig { return s.current().configs }
 
 func anchorsEqual(a, b IssuerConfig) bool {
-	return a.Issuer == b.Issuer && a.Audience == b.Audience && a.JWKSURL == b.JWKSURL && a.JWKSFile == b.JWKSFile
+	return a.Issuer == b.Issuer && a.Audience == b.Audience && a.JWKSURL == b.JWKSURL && a.JWKSFile == b.JWKSFile && a.DPoP == b.DPoP
 }
 
 func newIssuerSet(cfgs []IssuerConfig, revision int64, prev *issuerSet) *issuerSet {
@@ -86,6 +87,7 @@ func newIssuerSet(cfgs []IssuerConfig, revision int64, prev *issuerSet) *issuerS
 		stores:     map[string][]*regexp.Regexp{},
 		pepClients: map[string]map[string][]*regexp.Regexp{},
 		disabled:   map[string]bool{},
+		dpop:       map[string][2]string{},
 		admin:      map[string][]*compiledAdmin{},
 	}
 	for _, ic := range cfgs {
@@ -106,6 +108,9 @@ func newIssuerSet(cfgs []IssuerConfig, revision int64, prev *issuerSet) *issuerS
 			continue
 		}
 		set.byIssuer[ic.Issuer] = v
+		if ic.DPoP != "" || ic.BindingDPoP != "" {
+			set.dpop[ic.Issuer] = [2]string{ic.DPoP, ic.BindingDPoP}
+		}
 		if ic.Disabled {
 			set.disabled[ic.Issuer] = true
 		}
@@ -132,6 +137,18 @@ func newIssuerSet(cfgs []IssuerConfig, revision int64, prev *issuerSet) *issuerS
 	return set
 }
 
+// dpopMode is the sender-constraining mode in force for an issuer: the
+// environment entry's mode, else the instance's, tightened by the binding
+// row's (a row never loosens).
+func (s *issuerSet) dpopMode(issuer, instance string) string {
+	modes := s.dpop[issuer]
+	base := modes[0]
+	if base == "" {
+		base = instance
+	}
+	return issuers.StricterDPoP(base, modes[1])
+}
+
 // compileAnchored compiles patterns validated upstream (config.Load /
 // issuers.ValidateBindings) — anchored, so plain names match exactly.
 func compileAnchored(patterns []string) []*regexp.Regexp {
@@ -149,7 +166,7 @@ func IssuerConfigsFrom(list []issuers.Issuer) []IssuerConfig {
 		out = append(out, IssuerConfig{
 			Issuer: i.Issuer, Alias: i.Alias, Audience: i.Audience, Audiences: i.Audiences, StoreGroup: i.StoreGroup, AnchorSource: i.AnchorSource, JWKSURL: i.JWKSURL, JWKSFile: i.JWKSFile,
 			DBRoles: i.DBRoles, ClientDBRoles: i.ClientDBRoles, Stores: i.Stores, PEPClients: i.PEPClients,
-			Disabled: i.Disabled, BindingSource: i.BindingSource, EnvStores: i.EnvStores, Admin: i.Admin,
+			Disabled: i.Disabled, BindingSource: i.BindingSource, EnvStores: i.EnvStores, Admin: i.Admin, DPoP: i.DPoP, BindingDPoP: i.BindingDPoP,
 		})
 	}
 	return out
@@ -229,6 +246,14 @@ func (h *Handler) writeIssuers(w http.ResponseWriter, configs []IssuerConfig) {
 		case ic.JWKSFile != "":
 			e["jwks"] = "file"
 			e["jwks_file"] = filepath.Base(ic.JWKSFile)
+		}
+		// dpop: the mode in force for the issuer's tokens; dpop_binding: what
+		// its row asks for, when it does.
+		if h.cfg != nil {
+			e["dpop"] = set.dpopMode(ic.Issuer, firstNonEmpty(h.cfg.DPoP, "optional"))
+		}
+		if ic.BindingDPoP != "" {
+			e["dpop_binding"] = ic.BindingDPoP
 		}
 		if len(ic.ClientDBRoles) > 0 {
 			e["client_db_roles"] = ic.ClientDBRoles

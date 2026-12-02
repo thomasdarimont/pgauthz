@@ -161,8 +161,11 @@ export class PgcStores extends PgcElement {
     const rows = (this.data?.stores ?? []).filter(
       (st) =>
         (this.showRetired || !st.retired_at) &&
-        (gf === '' || (gf === '-' ? !st.store_group : (st.store_group ?? '').toLowerCase().includes(gf.toLowerCase()))) &&
-        words.every((w) => `${st.name} ${st.description ?? ''} ${st.store_group ?? ''}`.toLowerCase().includes(w)),
+        (gf === '' ||
+          (gf === '-' ? !st.store_group : (st.store_group ?? '').toLowerCase().includes(gf.toLowerCase()))) &&
+        words.every((w) =>
+          `${st.name} ${st.description ?? ''} ${st.store_group ?? ''}`.toLowerCase().includes(w),
+        ),
     );
     const { key, dir } = this.sort;
     const val = (st) => {
@@ -317,7 +320,7 @@ export class PgcStores extends PgcElement {
               <label class="field"
                 ><span
                   >${t('Store group')}
-                  ${help('Which group administers the store (ADR 0017): the default group is the platform\'s own; ungrouped means the store is its own group of one.')}</span
+                  ${help("Which group administers the store (ADR 0017): the default group is the platform's own; ungrouped means the store is its own group of one.")}</span
                 >
                 <pgc-group-pick
                   .value=${this.form.group ?? 'default'}
@@ -325,8 +328,8 @@ export class PgcStores extends PgcElement {
                   placeholder=${t('ungrouped — its own group')}
                   testid="store-create-group"
                   @pick=${(e) => (this.form = { ...this.form, group: e.detail })}
-                ></pgc-group-pick></label
-              >
+                ></pgc-group-pick
+              ></label>
               <label class="field wide"
                 ><span
                   >${t('Documentation link')}
@@ -381,7 +384,9 @@ export class PgcStores extends PgcElement {
                           />
                         </label>
                         ${(() => {
-                          const names = [...new Set((this.data?.stores ?? []).map((s) => s.store_group).filter(Boolean))].sort();
+                          const names = [
+                            ...new Set((this.data?.stores ?? []).map((s) => s.store_group).filter(Boolean)),
+                          ].sort();
                           const anyUngrouped = (this.data?.stores ?? []).some((s) => !s.store_group);
                           // typed, over a datalist: a select does not scale to a tenant per group
                           return names.length || anyUngrouped

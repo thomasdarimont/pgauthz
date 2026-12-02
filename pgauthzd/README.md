@@ -253,6 +253,101 @@ Keycloak next to the demo issuer):
 JWT_ISSUERS=[{"issuer":"https://id.pgauthz.test/realms/pgauthz","audience":"authz-api","jwks_url":"http://keycloak:8080/realms/pgauthz/protocol/openid-connect/certs"}]
 ```
 
+**Signature algorithms.** Access tokens signed with ES256/384/512,
+RS256/384/512, PS256/384/512 or EdDSA (Ed25519) are accepted;
+`JWT_SIGNING_ALGS` narrows the list. A FAPI 2.0 deployment sets
+`JWT_SIGNING_ALGS=PS256,ES256,EdDSA`, which refuses RS256 even though the
+same RSA key could verify it.
+
+**Sender-constrained tokens (DPoP, RFC 9449).** A bearer token works for
+whoever holds it. A DPoP-bound token carries the thumbprint of the client's
+public key (`cnf.jkt`) and is only accepted with a proof: a short JWT in the
+`DPoP` header, signed by that key, naming this request's method and URL and
+the hash of the token.
+
+```
+POST /access/v1/evaluation
+Authorization: DPoP eyJhbGciOiJQUzI1NiIs…
+DPoP: eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7…
+```
+
+`DPOP` sets the mode for the instance; `"dpop"` in a `JWT_ISSUERS` entry
+overrides it for that issuer. With `ISSUERS_SOURCE=env+db` an issuer's
+binding row may carry `dpop` too (`optional` or `required`): a row only
+tightens, so the mode in force is the stricter of the row's and the
+environment's. That is how a group issuer, which exists only as a row,
+gets its mode, and how a tenant asks for more than the instance's default.
+`GET /pgauthz/v1/issuers` shows the mode in force per issuer:
+
+| Mode | Bearer token | Token with `cnf.jkt` |
+|---|---|---|
+| `off` | accepted | accepted as a bearer token (the binding is ignored); the `DPoP` scheme is refused |
+| `optional` (default) | accepted | accepted only with the `DPoP` scheme and a valid proof |
+| `required` | refused | accepted only with the `DPoP` scheme and a valid proof |
+
+What a proof must satisfy: type `dpop+jwt`; an algorithm of
+`DPOP_SIGNING_ALGS`; signed by the public key in its header, whose thumbprint
+is the token's `cnf.jkt`; `htm` and `htu` equal to the request's method and
+URL (query ignored); `iat` no older than `DPOP_PROOF_MAX_AGE`; `ath` the hash
+of the presented token; a `jti` not seen before. Refusals are a `401` whose
+`WWW-Authenticate: DPoP …` challenge names the error.
+
+Four things to configure deliberately:
+
+- **The URL clients use.** `htu` is compared with `BASE_URL` (or each entry of
+  `DPOP_BASE_URLS`) plus the request path. Without either, the request's own
+  `Host` is used (and `X-Forwarded-*` with `TRUST_FORWARDED_HEADERS`), which a
+  caller chooses; set the base URLs in production. The admin listener has its
+  own URL: list it in `DPOP_BASE_URLS`.
+- **Replays across instances.** Each instance remembers `jti` values in
+  memory for the proof's lifetime, and only its own. With several
+  instances, set `STATE_DATABASE_URL`: pgauthzd's own state store, where
+  every instance records the proofs it accepted, so a proof used at one is
+  refused by all. It costs one small insert per DPoP request (a repeat at
+  the same instance is refused from memory, without a query); if the store
+  does not answer, DPoP requests get a `503` and the instance reports not
+  ready. Without the store, someone who captured both the token and a
+  proof can replay them once against each *other* instance within
+  `DPOP_PROOF_MAX_AGE`, for the same method and URL (the proof does not
+  cover the body); a shorter `DPOP_PROOF_MAX_AGE` and load-balancer
+  affinity on the `Authorization` header narrow that.
+- **Server nonces.** `DPOP_NONCE_KEYS` makes a proof carry a `DPoP-Nonce`
+  the deployment issued in the last `DPOP_NONCE_TTL`, which stops proofs
+  minted in advance with a future `iat`. Nonces are stateless (an HMAC over
+  their minting time), so every instance sharing the keys accepts them; a
+  client learns its first nonce from a `401` with `error="use_dpop_nonce"`
+  and repeats the request. A nonce lives longer than a proof, so nonces do
+  not shorten the replay window above.
+- **Callers that present a user's token.** A DPoP-bound token can only be
+  presented by the holder of its key, which is the OAuth client it was
+  issued to. A backend-for-frontend is that client: it sends the proof
+  with the token request and with each call. The management console does
+  this with `DPOP_ENABLED=true` (a key per session). A gateway that merely
+  passes on a token it received from another client cannot produce the
+  proof; under `required` it must act as a PEP with its own bound token
+  ([Two ways to call pgauthzd](#two-ways-to-call-pgauthzd)).
+
+With `OPA_URL` set, pgauthzd checks the proof and forwards the token; OPA
+verifies the signature again and does not see the proof. The callback
+listener's service token is not affected.
+
+A FAPI 2.0 style resource server:
+
+```
+JWT_SIGNING_ALGS=PS256,ES256,EdDSA
+DPOP=required
+DPOP_BASE_URLS=https://pdp.example,https://pdp-admin.example:8443
+DPOP_NONCE_KEYS=<32+ random characters>
+STATE_DATABASE_URL=postgres://pgauthzd_state:…@db/pgauthzd_state
+```
+
+Clients written in Go can use `pgauthzadm/oauthclient` (private_key_jwt
+client credentials, DPoP proofs, nonce handling as an `http.RoundTripper`);
+`pgauthzctl --token-url … --dpop` is built on it.
+`tests/test-dpop-keycloak.sh` runs the whole exchange against a Keycloak.
+The decisions behind this are in
+[ADR 0018](../docs/adr/0018-dpop-sender-constrained-tokens.md).
+
 **Role-gated reverse search.** The search endpoints
 (`search/subject|resource|action`) enumerate the access graph, so they can be
 restricted: set `SEARCH_REQUIRED_ROLE` to a role the caller's token must carry
@@ -522,7 +617,15 @@ All configuration is via environment variables.
 | `JWKS_FILE` | | Path to local JWKS file (required if `JWKS_URL` not set) |
 | `JWT_ISSUER` | | Expected `iss` claim (optional) |
 | `JWT_AUDIENCE` | | Expected `aud` claim — **required** for the legacy single issuer (every issuer must pin an audience; see `ALLOW_MISSING_AUDIENCE`). In `JWT_ISSUERS`, `audiences` lists further accepted values (any of): identity providers differ in what they put there — Keycloak a client id, others the API's URI — so a deployment can accept both |
-| `JWT_ISSUERS` | | Additional trusted issuers: JSON array of `{issuer, alias, audience, jwks_url, jwks_file, stores, db_roles, client_db_roles, pep_clients, admin}`; `alias` is a short handle (`[a-z0-9_-]`, unique) that stands for the issuer URL wherever the admin API, pgauthzctl or the console references an issuer (a binding row's alias wins); `iss` selects the validator; `stores` / `db_roles` (anchored regex lists) bind the issuer to specific stores / per-app DB roles; `client_db_roles` maps this issuer's client ids to roles; `pep_clients` (client id → store patterns) names the clients that may assert a request-body subject, and where — see [Two ways to call pgauthzd](#two-ways-to-call-pgauthzd); `admin` — one rule `{scopes, claims, clients, scope, capabilities, stores}` or a list tried in order — names the tokens of this issuer that may call the [admin API](#admin-api-full-profile-admin_api_enabled) and how far they reach: the issuer's own binding (`scope: issuer`, default) or every issuer (`platform`); `capabilities` (`manage` default, `test` = run fixtures, `read` = the GET verbs) and, for an issuer rule, `stores` within the binding — a CI client gets `{"clients":["ci"],"scopes":["pgauthz:test"],"capabilities":["test"],"stores":["docs"]}`; `decide` `{store, subject_type, subject_claim}` delegates the decision to an authorization store — the management console's — instead |
+| `JWT_ISSUERS` | | Additional trusted issuers: JSON array of `{issuer, alias, audience, jwks_url, jwks_file, stores, db_roles, client_db_roles, pep_clients, dpop, admin}`; `dpop` (`off` / `optional` / `required`) overrides `DPOP` for the issuer; `alias` is a short handle (`[a-z0-9_-]`, unique) that stands for the issuer URL wherever the admin API, pgauthzctl or the console references an issuer (a binding row's alias wins); `iss` selects the validator; `stores` / `db_roles` (anchored regex lists) bind the issuer to specific stores / per-app DB roles; `client_db_roles` maps this issuer's client ids to roles; `pep_clients` (client id → store patterns) names the clients that may assert a request-body subject, and where — see [Two ways to call pgauthzd](#two-ways-to-call-pgauthzd); `admin` — one rule `{scopes, claims, clients, scope, capabilities, stores}` or a list tried in order — names the tokens of this issuer that may call the [admin API](#admin-api-full-profile-admin_api_enabled) and how far they reach: the issuer's own binding (`scope: issuer`, default) or every issuer (`platform`); `capabilities` (`manage` default, `test` = run fixtures, `read` = the GET verbs) and, for an issuer rule, `stores` within the binding — a CI client gets `{"clients":["ci"],"scopes":["pgauthz:test"],"capabilities":["test"],"stores":["docs"]}`; `decide` `{store, subject_type, subject_claim}` delegates the decision to an authorization store — the management console's — instead |
+| `JWT_SIGNING_ALGS` | `ES256,ES384,ES512,RS256,RS384,RS512,PS256,PS384,PS512,EdDSA` | Access-token signature algorithms accepted. FAPI 2.0: `PS256,ES256,EdDSA` |
+| `DPOP` | `optional` | Sender-constrained tokens (RFC 9449): `off`, `optional` (bearer tokens stay valid; a token bound to a key needs its proof) or `required` (only DPoP-bound tokens). `"dpop"` in a `JWT_ISSUERS` entry overrides it per issuer. See [Authentication](#authentication) |
+| `DPOP_SIGNING_ALGS` | `ES256,ES384,ES512,PS256,PS384,PS512,EdDSA` | Proof algorithms accepted (`RS256/384/512` can be added) |
+| `DPOP_PROOF_MAX_AGE` | `60s` | How old a proof's `iat` may be (1s to 10m); also how long its `jti` is remembered |
+| `DPOP_BASE_URLS` | `BASE_URL`, else the request's host | Comma-separated base URLs clients address this instance by; a proof's `htu` must be one of them plus the request path. List the admin listener's URL too |
+| `DPOP_NONCE_KEYS` | *unset = no nonces* | Comma-separated secrets (32+ characters; first mints, all verify). When set, a proof must carry a server nonce (stops proofs minted in advance; does not shorten the cross-instance replay window); share the keys across instances |
+| `DPOP_NONCE_TTL` | `5m` | How long a nonce is accepted (10s to 1h); a fresh one is sent once it is past half that age |
+| `STATE_DATABASE_URL` | *unset = no shared state* | pgauthzd's own state store: a database the daemon may write to, shared by all instances (it creates the schema `pgauthzd_state`; the role needs `CREATE` on the database). Never the engine's read-only role, and not a replica. Holds the DPoP proofs already used (an unlogged table, rows live about a minute), so replay protection covers every instance. Down = `503` for DPoP requests and not ready |
 | `JWT_ROLES_CLAIM` | | Comma-separated dotted claim paths aggregated into the caller's roles (e.g. `realm_access.roles,resource_access.authz-api.roles`) |
 | `SEARCH_REQUIRED_ROLE` | | If set, the `search/*` endpoints require this role (`403` otherwise); empty = search open to any authenticated caller |
 | `WATCH_REQUIRED_ROLE` | *unset = watch disabled* | Gates the native changefeed on the public listener (review #10) — the feed exposes authorization topology. Unset: 403. A role name: JWT-role gate. `"*"`: explicitly open (discouraged). Callback listener unaffected |
@@ -565,7 +668,7 @@ All configuration is via environment variables.
 | `DECISION_LOG_DSN` | | The `postgres` sink's database (a writable role allowed to create the schema `decisionlog`; in the console deployments the console's own database, `PG_DSN`). Never the engine's read-only role |
 | `DECISION_LOG_RETENTION_DAYS` | `30` | `postgres` sink: daily partitions older than this are dropped once an hour, and lines older than this are refused on flush (`pgauthzd_decision_log_expired_lines_total`) so a late delivery cannot outlive an erasure tombstone (every sink sharing the database must use the same value); `0` keeps and accepts everything |
 | `DECISION_LOG_QUEUE` | `10000` | `postgres` sink: lines held between flushes (a batch every second or every 500 lines); a full queue drops the line and counts it as a failed write; a failed insert marks the sink down (`DECISION_LOG_REQUIRED` then fails closed) until the next flush succeeds, and its lines go back into the queue — what no longer fits is lost and said so: `pgauthzd_decision_log_dropped_lines_total` plus an ERROR log line (alarm on it; the sink offers no durable spool) |
-| `ISSUERS_SOURCE` | `env` | Where an issuer's **bindings** come from. `env`: `JWT_ISSUERS` is the whole truth. `env+db`: the bindings of each environment issuer — `stores`, `db_roles`, `client_db_roles`, `pep_clients`, and whether its tokens are accepted — may be replaced by a row of `authz.issuer_bindings` (managed from the console's Platform → Issuers, `authz.set_issuer_binding`), merged at start and on every change (polled every `ISSUERS_POLL_INTERVAL` seconds, notified on a primary). The environment keeps the **anchors** (issuer, audience, keys) and a row may only narrow: an issuer the environment does not trust is ignored, a row that widens or unbinds `stores` is rejected and logged, the set in force never changes on a bad row. `pgauthzd_issuers_revision`, `pgauthzd_issuers_reloads_total{result}`, the revision in `/readyz` |
+| `ISSUERS_SOURCE` | `env` | Where an issuer's **bindings** come from. `env`: `JWT_ISSUERS` is the whole truth. `env+db`: the bindings of each environment issuer — `stores`, `db_roles`, `client_db_roles`, `pep_clients`, whether its tokens are accepted, and a stricter `dpop` mode — may be replaced by a row of `authz.issuer_bindings` (managed from the console's Platform → Issuers, `authz.set_issuer_binding`), merged at start and on every change (polled every `ISSUERS_POLL_INTERVAL` seconds, notified on a primary). The environment keeps the **anchors** (issuer, audience, keys) and a row may only narrow: an issuer the environment does not trust is ignored, a row that widens or unbinds `stores` is rejected and logged, the set in force never changes on a bad row. `pgauthzd_issuers_revision`, `pgauthzd_issuers_reloads_total{result}`, the revision in `/readyz` |
 | `GROUP_ISSUER_HOSTS` | | The identity-provider hosts a store group's admins may bring as a **group issuer** (ADR 0017): exact hosts or `*.suffix`, comma-separated (`*.idp.example,login.microsoftonline.com`). A group issuer's row names the `jwks_url` the daemon fetches keys from, so a binding writer could otherwise point the daemon at any reachable address (SSRF); a row whose issuer or `jwks_url` host is not listed is refused on the admin API and ignored at reload. Empty = no group issuer is admitted; `*` = any host (refused under `DEPLOYMENT_ENVIRONMENT=production`) |
 | `OUTBOUND_HOST_POLICY` | `allowlist` | Who enforces where a group issuer's keys may be fetched from: `allowlist` (`GROUP_ISSUER_HOSTS`, checked by the daemon), `proxy` (a dedicated egress proxy does — `HTTPS_PROXY` / `HTTP_PROXY` must be set for the process, `NO_PROXY` for internal hops; the daemon's own check is off) or `off` (no check; refused under `DEPLOYMENT_ENVIRONMENT=production`) |
 | `ISSUERS_POLL_INTERVAL` | `30` | Seconds between revision polls of `authz.issuer_bindings` (`env+db`); a NOTIFY from the primary applies a change sooner |

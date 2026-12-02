@@ -69,8 +69,11 @@ type Handler struct {
 	// decisions is the decision log (ADR 0013); nil = off. listener labels
 	// the lines: "public" | "callback".
 	decisions *decisionlog.Logger
-	listener  string
-	version   string
+	// state is pgauthzd's own state store (STATE_DATABASE_URL); nil = none.
+	// Readiness follows it: what depends on it fails closed.
+	state    interface{ Ping(context.Context) error }
+	listener string
+	version  string
 	// modelCache: per-store model provenance for decision-log lines (TTL).
 	modelMu    sync.Mutex
 	modelCache map[string]modelCacheEntry
@@ -1131,6 +1134,11 @@ func (h *Handler) WellKnown(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// WithStateStore makes readiness follow pgauthzd's state store.
+func WithStateStore(s interface{ Ping(context.Context) error }) Option {
+	return func(h *Handler) { h.state = s }
+}
+
 // publicBaseURL is the scheme and host the PDP is reachable under, for the
 // discovery document (AuthZEN 1.0 §9.2.3: the advertised policy_decision_point
 // must be identical to the URL the caller fetched the metadata from):
@@ -1141,12 +1149,18 @@ func (h *Handler) publicBaseURL(r *http.Request) string {
 	if h.cfg.BaseURL != "" {
 		return strings.TrimRight(h.cfg.BaseURL, "/")
 	}
+	return requestBaseURL(r, h.cfg.TrustForwardedHeaders)
+}
+
+// requestBaseURL is the scheme and host a request was addressed to: its own,
+// or — when forwarded headers are trusted — what the proxy in front reports.
+func requestBaseURL(r *http.Request, trustForwarded bool) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
 	host := r.Host
-	if h.cfg.TrustForwardedHeaders {
+	if trustForwarded {
 		// A proxy chain may append values; the first is the client-facing one.
 		if p := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); p == "http" || p == "https" {
 			scheme = p
@@ -1190,6 +1204,16 @@ func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("readiness check failed", "error", "decision log unavailable (DECISION_LOG_REQUIRED)")
 		writeError(w, http.StatusServiceUnavailable, "unhealthy")
 		return
+	}
+	if h.state != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), readyzProbeTimeout)
+		err := h.state.Ping(ctx)
+		cancel()
+		if err != nil {
+			slog.Warn("readiness check failed", "error", fmt.Errorf("state store: %w", err))
+			writeError(w, http.StatusServiceUnavailable, "unhealthy")
+			return
+		}
 	}
 	if b != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), readyzProbeTimeout)

@@ -33,8 +33,8 @@ LANGUAGE sql STABLE AS $$
     END;
 $$;
 
--- the return shape gained `alias` (0031): drop the old one so a reload
--- replaces it instead of failing on the changed record type
+-- the return shape gained `alias` (0031) and `dpop` (0032): drop the old one
+-- so a reload replaces it instead of failing on the changed record type
 DROP FUNCTION IF EXISTS authz.list_issuer_bindings();
 CREATE OR REPLACE FUNCTION authz.list_issuer_bindings()
 RETURNS TABLE (
@@ -54,14 +54,15 @@ RETURNS TABLE (
     audience        text,
     audiences       text[],
     admin           jsonb,
-    alias           text
+    alias           text,
+    dpop            text
 )
 LANGUAGE sql STABLE AS $$
     SELECT b.issuer,
            CASE WHEN b.store_group IS NULL THEN b.stores
                 ELSE COALESCE((SELECT array_agg(s.name ORDER BY s.name) FROM authz.stores s JOIN authz.store_groups g ON g.id = s.group_id WHERE g.name = b.store_group), '{}') END,
            b.db_roles, b.client_db_roles, b.pep_clients, b.enabled, b.description, b.created_at, b.created_by, b.updated_at, b.updated_by,
-           b.store_group, b.jwks_url, b.audience, b.audiences, b.admin, b.alias
+           b.store_group, b.jwks_url, b.audience, b.audiences, b.admin, b.alias, b.dpop
       FROM authz.issuer_bindings b
      ORDER BY b.issuer;
 $$;

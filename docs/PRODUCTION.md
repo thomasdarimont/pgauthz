@@ -81,6 +81,15 @@ by `init.sh` on every run.
       is **refused**: pgauthzd does not start and the Helm chart does not
       render with it set, even when every issuer pins an audience, so the
       override cannot lie dormant in a production manifest.
+- [ ] **Decide on sender-constrained tokens (DPoP).** The default
+      (`DPOP=optional`) keeps bearer tokens valid. Where the identity
+      provider can bind tokens to a client key, set `DPOP=required` (or
+      `"dpop":"required"` on the issuer), narrow `JWT_SIGNING_ALGS`, name
+      the public URLs in `DPOP_BASE_URLS`. With several instances give
+      pgauthzd its state store (`STATE_DATABASE_URL`: a small writable
+      database of its own) so a used proof is refused by all of them, and
+      set `DPOP_ENABLED=true` on the console. See
+      [pgauthzd → Authentication](../pgauthzd/README.md#authentication).
 - [ ] **Bind every issuer to its stores and roles** (multi-tenant AuthZEN).
       An issuer without a `stores` binding can reach **every** store; without a
       `db_roles`/`client_db_roles` binding it can claim any reader role. Set

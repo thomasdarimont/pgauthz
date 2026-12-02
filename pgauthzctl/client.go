@@ -8,6 +8,12 @@ package main
 // remains for installation-time work, `model test`, break-glass and the
 // verbs that have no admin endpoint yet; it is on its way out for routine
 // operations.
+//
+// A machine without a client certificate obtains its own token instead of
+// being handed one: --token-url with --client-id and --signing-key is the
+// client credentials grant with private_key_jwt, and --dpop asks for a
+// token bound to a key made for this run and proves it on every request
+// (RFC 9449) — what a FAPI 2.0 deployment of pgauthzd (DPOP=required) wants.
 
 import (
 	"bytes"
@@ -22,11 +28,16 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"thomasdarimont.de/authz/pgauthzadm/oauthclient"
 )
 
 // serverFlags are the admin-API connection flags, registered next to --dsn.
 type serverFlags struct {
 	server, token, cert, key, ca *string
+
+	tokenURL, clientID, signingKey, signingKeyID, scope, resource, assertionAudience *string
+	dpop                                                                             *bool
 }
 
 func newServerFlags(fs *flag.FlagSet) serverFlags {
@@ -36,6 +47,15 @@ func newServerFlags(fs *flag.FlagSet) serverFlags {
 		cert:   fs.String("cert", os.Getenv("PGAUTHZ_CLIENT_CERT"), "client certificate (PEM) for the admin listener's mTLS (or PGAUTHZ_CLIENT_CERT)"),
 		key:    fs.String("key", os.Getenv("PGAUTHZ_CLIENT_KEY"), "the certificate's private key (PEM) (or PGAUTHZ_CLIENT_KEY)"),
 		ca:     fs.String("ca", os.Getenv("PGAUTHZ_CA"), "CA bundle (PEM) that signs the admin listener's certificate (or PGAUTHZ_CA); default: the system roots"),
+
+		tokenURL:          fs.String("token-url", os.Getenv("PGAUTHZ_TOKEN_URL"), "token endpoint of the admin identity provider: obtain the token with the client credentials grant and private_key_jwt instead of passing --token (or PGAUTHZ_TOKEN_URL)"),
+		clientID:          fs.String("client-id", os.Getenv("PGAUTHZ_CLIENT_ID"), "client id for --token-url (or PGAUTHZ_CLIENT_ID)"),
+		signingKey:        fs.String("signing-key", os.Getenv("PGAUTHZ_SIGNING_KEY"), "the client's private key (PEM; EC, RSA or Ed25519) that signs the client assertion (or PGAUTHZ_SIGNING_KEY)"),
+		signingKeyID:      fs.String("signing-key-id", os.Getenv("PGAUTHZ_SIGNING_KEY_ID"), "the key's id (kid) in the client's registered key set (or PGAUTHZ_SIGNING_KEY_ID)"),
+		scope:             fs.String("scope", os.Getenv("PGAUTHZ_SCOPE"), "scope to request with --token-url (or PGAUTHZ_SCOPE)"),
+		resource:          fs.String("resource", os.Getenv("PGAUTHZ_RESOURCE"), "resource indicator (RFC 8707) to request with --token-url: the API's audience (or PGAUTHZ_RESOURCE)"),
+		assertionAudience: fs.String("assertion-audience", os.Getenv("PGAUTHZ_ASSERTION_AUDIENCE"), "audience of the client assertion; default: the token URL — FAPI 2.0 servers expect their issuer identifier (or PGAUTHZ_ASSERTION_AUDIENCE)"),
+		dpop:              fs.Bool("dpop", os.Getenv("PGAUTHZ_DPOP") == "true", "with --token-url: request a DPoP-bound token and send a proof with every request (or PGAUTHZ_DPOP=true)"),
 	}
 }
 
@@ -75,10 +95,61 @@ func newAdminClient(f serverFlags) (*adminClient, error) {
 		}
 		tlsCfg.Certificates = []tls.Certificate{c}
 	}
-	if *f.token == "" && *f.cert == "" {
-		return nil, fmt.Errorf("the admin API needs a credential: --token (or PGAUTHZ_TOKEN) or --cert/--key (or PGAUTHZ_CLIENT_CERT/_KEY) against an mTLS admin listener")
+	var transport http.RoundTripper = &http.Transport{TLSClientConfig: tlsCfg}
+	switch {
+	case *f.tokenURL != "":
+		if *f.token != "" {
+			return nil, fmt.Errorf("--token and --token-url are two ways to the same credential; use one")
+		}
+		src, err := newTokenSource(f)
+		if err != nil {
+			return nil, err
+		}
+		transport = &oauthclient.Transport{Source: src, Base: transport}
+	case *f.dpop:
+		return nil, fmt.Errorf("--dpop needs --token-url: a DPoP-bound token belongs to the key that requested it, so pgauthzctl has to request it itself")
+	case *f.token == "" && *f.cert == "":
+		return nil, fmt.Errorf("the admin API needs a credential: --token (or PGAUTHZ_TOKEN), --token-url with --client-id and --signing-key, or --cert/--key (or PGAUTHZ_CLIENT_CERT/_KEY) against an mTLS admin listener")
 	}
-	return &adminClient{base: base, tok: *f.token, hc: &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg}}}, nil
+	return &adminClient{base: base, tok: *f.token, hc: &http.Client{Timeout: 60 * time.Second, Transport: transport}}, nil
+}
+
+// newTokenSource is the client credentials grant with private_key_jwt, and
+// with --dpop a key of this run that the token is bound to.
+func newTokenSource(f serverFlags) (*oauthclient.TokenSource, error) {
+	if *f.clientID == "" || *f.signingKey == "" {
+		return nil, fmt.Errorf("--token-url needs --client-id and --signing-key (private_key_jwt)")
+	}
+	if !strings.HasPrefix(*f.tokenURL, "https://") && !strings.HasPrefix(*f.tokenURL, "http://") {
+		return nil, fmt.Errorf("--token-url must be an http(s) URL, got %q", *f.tokenURL)
+	}
+	key, err := oauthclient.LoadKeyFile(*f.signingKey)
+	if err != nil {
+		return nil, fmt.Errorf("reading --signing-key: %w", err)
+	}
+	key.KeyID = *f.signingKeyID
+	cfg := oauthclient.Config{
+		TokenURL: *f.tokenURL, ClientID: *f.clientID, ClientKey: key,
+		AssertionAudience: *f.assertionAudience, Scope: *f.scope, Resource: *f.resource,
+	}
+	if *f.dpop {
+		if cfg.DPoPKey, err = oauthclient.GenerateKey(); err != nil {
+			return nil, err
+		}
+	}
+	// The identity provider is usually signed by a public CA; --ca (the
+	// admin listener's) is trusted in addition, for private deployments.
+	if *f.ca != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if pem, err := os.ReadFile(*f.ca); err == nil {
+			pool.AppendCertsFromPEM(pem)
+		}
+		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}}}
+	}
+	return oauthclient.NewTokenSource(cfg)
 }
 
 // apiError is pgauthzd's {status, message}.

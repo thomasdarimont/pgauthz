@@ -163,4 +163,3 @@ document.addEventListener('dblclick', (e) => {
 // The click at the end of a drag is not a sort — but a plain click on a
 // header edge (or a synthetic click with no coordinates) still is.
 document.addEventListener('click', (e) => justResized && e.stopPropagation(), true);
-

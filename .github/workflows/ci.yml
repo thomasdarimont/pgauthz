@@ -90,7 +90,9 @@ jobs:
       - name: Initialize database and bring up the stack
         run: ./init.sh
 
-      # SQL suites + OPA + AuthZEN integration + AuthZEN Go unit tests + the
+      # SQL suites + OPA + AuthZEN integration + AuthZEN Go unit tests +
+      # pgauthzd's state store against a real database
+      # (tests/test-pgauthzd-state.sh, mandatory like the console's) + the
       # console's database-backed Go tests (tests/test-console-go.sh loads the
       # console fixture as console_gotest and FAILS if the race tests skip —
       # the plain `go test` above runs them without a database, where they skip).
@@ -104,6 +106,27 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose -f compose.yml -f compose-authzen.yml down -v || true
+
+  # DPoP and private_key_jwt against a real authorization server: a
+  # throwaway Keycloak issues DPoP-bound tokens to a client authenticating
+  # with a signed assertion, and pgauthzd's middleware accepts them with
+  # their proofs (ES256 and PS256 tokens, ES256 and EdDSA proofs). No stack
+  # needed. PGAUTHZ_CI=1: a missing Keycloak or a skipped test fails the job.
+  dpop-keycloak-test:
+    name: DPoP + private_key_jwt against Keycloak
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: pgauthzd/go.mod
+          cache-dependency-path: pgauthzd/go.sum
+      - name: Run the interoperability test
+        env:
+          PGAUTHZ_CI: "1"
+        run: ./tests/test-dpop-keycloak.sh
 
   # The OPA overlay is opt-in, so the primary job never exercises the hook /
   # veto / filtered-enumeration / write-through-OPA suite. This REQUIRED job
@@ -199,6 +222,11 @@ jobs:
       - name: Install the frontend's devDependencies (Playwright)
         working-directory: console/frontend
         run: npm ci
+      # eslint + prettier --check, as the playground job does for its frontend:
+      # without it the console's sources drift from the formatter.
+      - name: Lint + format check (console frontend)
+        working-directory: console/frontend
+        run: npm run check
       - name: Resolve the pinned Playwright version
         id: pw
         working-directory: console/frontend

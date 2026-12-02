@@ -60,26 +60,36 @@ func (s *Server) adminAPI() bool { return s.cfg.PgauthzdAdminURL != "" }
 // may carry more scope than the person's own credential would); "" when
 // there is nothing to present.
 func (s *Server) adminCredential(r *http.Request) (kind, token string) {
-	se := s.sessionFromReq(r)
+	kind, se := s.adminSession(r)
+	if kind == "token" {
+		return kind, se.accessToken
+	}
+	return kind, ""
+}
+
+// adminSession is adminCredential with the session the token belongs to
+// (a DPoP-bound token is presented with a proof of the session's key).
+func (s *Server) adminSession(r *http.Request) (kind string, se *session) {
+	se = s.sessionFromReq(r)
 	switch {
 	case se == nil:
-		return "", ""
+		return "", nil
 	case se.local:
 		if s.adminHTTP != nil {
-			return "certificate", ""
+			return "certificate", se
 		}
-		return "", ""
+		return "", nil
 	case se.accessToken != "":
-		return "token", se.accessToken
+		return "token", se
 	default:
-		return "", ""
+		return "", nil
 	}
 }
 
 // adminCall is one request to pgauthzd's admin API as the person (or the
 // console); out receives a 2xx body.
 func (s *Server) adminCall(ctx context.Context, r *http.Request, method, path string, body, out any) error {
-	kind, token := s.adminCredential(r)
+	kind, se := s.adminSession(r)
 	if kind == "" {
 		return &upstreamError{http.StatusServiceUnavailable, "no credential for pgauthzd's admin API: sign in through the identity provider (your token is presented), or give the console a client certificate (PGAUTHZD_ADMIN_CERT/_KEY)"}
 	}
@@ -104,12 +114,12 @@ func (s *Server) adminCall(ctx context.Context, r *http.Request, method, path st
 	if client == nil {
 		client = http.DefaultClient
 	}
+	var resp *http.Response
 	if kind == "token" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err = s.doAsSession(client, se, req)
 	} else {
-		client = s.adminHTTP
+		resp, err = s.adminHTTP.Do(req)
 	}
-	resp, err := client.Do(req)
 	if err != nil {
 		return &upstreamError{http.StatusBadGateway, "pgauthzd's admin API: " + err.Error()}
 	}
@@ -122,6 +132,9 @@ func (s *Server) adminCall(ctx context.Context, r *http.Request, method, path st
 		msg := strings.TrimSpace(string(raw))
 		if json.Unmarshal(raw, &e) == nil && e.Message != "" {
 			msg = e.Message
+		}
+		if why := s.dpopRefusal(resp); why != "" {
+			msg += ": " + why
 		}
 		status := http.StatusBadGateway
 		switch resp.StatusCode {
@@ -151,6 +164,7 @@ func writeUpstreamError(w http.ResponseWriter, err error) bool {
 type issuerBinding struct {
 	Issuer        string              `json:"issuer"`
 	Alias         string              `json:"alias,omitempty"` // a short handle for the issuer (migration 0031)
+	DPoP          string              `json:"dpop,omitempty"`  // sender-constrained tokens (0032): optional | required; a row only tightens
 	Stores        []string            `json:"stores"`
 	DBRoles       []string            `json:"db_roles"`
 	ClientDBRoles map[string]string   `json:"client_db_roles"`
@@ -489,7 +503,7 @@ func (s *Server) issuerBindings(ctx context.Context) ([]issuerBinding, error) {
 	rows, err := s.engine.Query(ctx, `
 		SELECT issuer, stores, db_roles, client_db_roles, pep_clients, enabled, coalesce(description, ''),
 		       created_at, coalesce(created_by, ''), updated_at, coalesce(updated_by, ''),
-		       coalesce(store_group, ''), coalesce(jwks_url, ''), coalesce(audience, ''), audiences, admin, coalesce(alias, '')
+		       coalesce(store_group, ''), coalesce(jwks_url, ''), coalesce(audience, ''), audiences, admin, coalesce(alias, ''), coalesce(dpop, '')
 		  FROM authz.list_issuer_bindings()`)
 	if err != nil {
 		return nil, err
@@ -500,7 +514,7 @@ func (s *Server) issuerBindings(ctx context.Context) ([]issuerBinding, error) {
 		var b issuerBinding
 		var admin []byte
 		if err := rows.Scan(&b.Issuer, &b.Stores, &b.DBRoles, &b.ClientDBRoles, &b.PEPClients, &b.Enabled, &b.Description,
-			&b.CreatedAt, &b.CreatedBy, &b.UpdatedAt, &b.UpdatedBy, &b.StoreGroup, &b.JWKSURL, &b.Audience, &b.Audiences, &admin, &b.Alias); err != nil {
+			&b.CreatedAt, &b.CreatedBy, &b.UpdatedAt, &b.UpdatedBy, &b.StoreGroup, &b.JWKSURL, &b.Audience, &b.Audiences, &admin, &b.Alias, &b.DPoP); err != nil {
 			return nil, err
 		}
 		if len(admin) > 0 && string(admin) != "[]" {
@@ -677,9 +691,9 @@ func (s *Server) handleIssuerSave(w http.ResponseWriter, r *http.Request) {
 		err = s.asPerson(r.Context(), p, "can_manage_issuers", objType, objID, payload, func(tx pgx.Tx) error {
 			// what the gate found travels with the write: a create that does
 			// nothing on conflict, or an update conditional on the owner (409 otherwise)
-			return tx.QueryRow(r.Context(), `SELECT authz.set_issuer_binding($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16)`,
+			return tx.QueryRow(r.Context(), `SELECT authz.set_issuer_binding($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17)`,
 				b.Issuer, orList(b.Stores), orList(b.DBRoles), string(cdr), string(pep), b.Enabled, nullable(b.Description), p.typ+":"+p.id,
-				nullable(b.StoreGroup), nullable(b.JWKSURL), nullable(b.Audience), orList(b.Audiences), admin, nullable(strings.ToLower(strings.TrimSpace(b.Alias))), expectGroup, exists).Scan(&revision)
+				nullable(b.StoreGroup), nullable(b.JWKSURL), nullable(b.Audience), orList(b.Audiences), admin, nullable(strings.ToLower(strings.TrimSpace(b.Alias))), expectGroup, exists, nullable(strings.ToLower(strings.TrimSpace(b.DPoP)))).Scan(&revision)
 		})
 	}
 	if err != nil {

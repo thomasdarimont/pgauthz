@@ -94,7 +94,10 @@ export class PgcRegistry extends PgcElement {
                   ${v.version === latest ? html` <span class="badge muted">${t('latest')}</span>` : nothing}
                 </td>
                 <td>${v.description}</td>
-                <td class="mono" title=${t('The group the model belongs to (default = the platform\'s), or the ungrouped store that published it.')}>
+                <td
+                  class="mono"
+                  title=${t("The group the model belongs to (default = the platform's), or the ungrouped store that published it.")}
+                >
                   ${v.owner_group ? (v.owner_group === 'default' ? html`<span class="muted">${t('platform')}</span>` : v.owner_group) : v.owner_store ? html`<span class="muted">${t('store')} ${v.owner_store}</span>` : html`<span class="dim">—</span>`}
                 </td>
                 <td class="muted">${fmtTime(v.created_at)}</td>

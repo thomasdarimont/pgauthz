@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"thomasdarimont.de/authz/console-bff/internal/oidc"
+	"thomasdarimont.de/authz/pgauthzadm/oauthclient"
 )
 
 const sessionCookie = "pgc_session"
@@ -35,6 +36,12 @@ func InitSchema(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	// issuer: the sign-in provider of the session (ADR 0017 phase 4); '' = the platform's
 	if _, err = db.Exec(ctx, `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS issuer text NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	// dpop_key: the session's DPoP key (PKCS #8 PEM) when its access token is
+	// bound to one (DPOP_ENABLED); '' = a bearer token. It has the token's
+	// sensitivity and lives where the token lives.
+	if _, err = db.Exec(ctx, `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS dpop_key text NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
 	// console_providers: the sign-in providers registered besides the
@@ -80,6 +87,8 @@ type session struct {
 	expiresAt    time.Time
 	local        bool
 	issuer       string // the provider that signed the session in ("" = the platform's)
+	// dpopKey: the key the access token is bound to; nil = a bearer token.
+	dpopKey *oauthclient.Key
 }
 
 // createLocalSession opens a session for the local admin sign-in: no token,
@@ -98,27 +107,46 @@ const localSessionTTL = 8 * time.Hour
 // from the ID token — the claims OpenID Connect issues to the relying party
 // (the console) — never from the access token, which is for the API and
 // whose claims an identity provider shapes for the API's needs.
-func (s *Server) createSession(ctx context.Context, t *oidc.TokenResp, issuer string) (string, error) {
+//
+// key is the DPoP key the token request was made with; it is kept only when
+// the identity provider actually bound the token to it.
+func (s *Server) createSession(ctx context.Context, t *oidc.TokenResp, issuer string, key *oauthclient.Key) (string, error) {
 	id := randToken(32)
 	exp := time.Now().Add(time.Duration(t.ExpiresIn) * time.Second)
 	user, err := s.subjectID(claimMap(t.IDToken))
 	if err != nil {
 		return "", err
 	}
+	keyPEM := ""
+	if key != nil && t.Bound() {
+		raw, err := key.MarshalPEM()
+		if err != nil {
+			return "", err
+		}
+		keyPEM = string(raw)
+	}
 	_, err = s.db.Exec(ctx,
-		`INSERT INTO sessions (id, access_token, refresh_token, id_token, username, expires_at, issuer)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7)`, id, t.AccessToken, t.RefreshToken, t.IDToken, user, exp, issuer)
+		`INSERT INTO sessions (id, access_token, refresh_token, id_token, username, expires_at, issuer, dpop_key)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, id, t.AccessToken, t.RefreshToken, t.IDToken, user, exp, issuer, keyPEM)
 	return id, err
 }
 
 func (s *Server) getSession(ctx context.Context, id string) (*session, error) {
 	var se session
+	var keyPEM string
 	err := s.db.QueryRow(ctx,
-		`SELECT id, access_token, coalesce(refresh_token,''), coalesce(id_token,''), coalesce(username,''), expires_at, local, coalesce(issuer,'')
+		`SELECT id, access_token, coalesce(refresh_token,''), coalesce(id_token,''), coalesce(username,''), expires_at, local, coalesce(issuer,''), dpop_key
 		 FROM sessions WHERE id=$1`, id).
-		Scan(&se.id, &se.accessToken, &se.refreshToken, &se.idToken, &se.username, &se.expiresAt, &se.local, &se.issuer)
+		Scan(&se.id, &se.accessToken, &se.refreshToken, &se.idToken, &se.username, &se.expiresAt, &se.local, &se.issuer, &keyPEM)
 	if err != nil {
 		return nil, err
+	}
+	if keyPEM != "" {
+		// A bound token without its key is useless: end the session.
+		if se.dpopKey, err = oauthclient.ParseKeyPEM([]byte(keyPEM)); err != nil {
+			s.deleteSession(ctx, se.id)
+			return nil, err
+		}
 	}
 	if se.local {
 		// Deactivated (the variables were unset) or run out: gone, no refresh.
@@ -145,7 +173,11 @@ func (s *Server) getSession(ctx context.Context, id string) (*session, error) {
 			s.deleteSession(ctx, se.id)
 			return nil, err
 		}
-		t, err := prov.client.Refresh(ctx, se.refreshToken)
+		// The session's key again, so the renewed token stays bound to it.
+		t, err := prov.client.RefreshBound(ctx, se.refreshToken, se.dpopKey)
+		if err == nil && se.dpopKey != nil && !t.Bound() {
+			err = errors.New("the identity provider renewed a DPoP-bound session with a bearer token")
+		}
 		if err != nil {
 			s.deleteSession(ctx, se.id)
 			return nil, err

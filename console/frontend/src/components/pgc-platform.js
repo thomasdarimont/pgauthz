@@ -107,7 +107,9 @@ export class PgcPlatform extends PgcElement {
         </div>
       </div>
       <nav class="tabs">
-        <a href="platform/access" class=${!['settings', 'ops', 'issuers', 'groups'].includes(this.tab) ? 'active' : ''}
+        <a
+          href="platform/access"
+          class=${!['settings', 'ops', 'issuers', 'groups'].includes(this.tab) ? 'active' : ''}
           >${t('Admins')}</a
         >
         <a href="platform/settings" class=${this.tab === 'settings' ? 'active' : ''}>${t('Configuration')}</a>
@@ -116,7 +118,10 @@ export class PgcPlatform extends PgcElement {
         >
         ${
           this.me?.platform?.can_manage_access || this.me?.groups?.any
-            ? html`<a href="platform/groups" class=${this.tab === 'groups' ? 'active' : ''} data-testid="platform-tab-groups"
+            ? html`<a
+                href="platform/groups"
+                class=${this.tab === 'groups' ? 'active' : ''}
+                data-testid="platform-tab-groups"
                 >${t('Groups')}</a
               >`
             : nothing
@@ -141,7 +146,7 @@ export class PgcPlatform extends PgcElement {
               ? html`<pgc-issuers .me=${this.me}></pgc-issuers>`
               : this.tab === 'groups'
                 ? html`<pgc-groups .me=${this.me}></pgc-groups>`
-              : html`<pgc-access scope="platform" .me=${this.me}></pgc-access>`
+                : html`<pgc-access scope="platform" .me=${this.me}></pgc-access>`
       }
     `;
   }

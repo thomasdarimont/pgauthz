@@ -76,7 +76,8 @@ export class PgcIssuers extends PgcElement {
     // one issuer's history, or everything (the platform's view); a group's
     // issuer admin sees their groups' rows — pgauthzd's admin API wants an
     // issuer named, so the first of their bindings is the default
-    const issuer = this.auditIssuer || (this.d && !this.d.platform ? (this.d.bindings?.[0]?.issuer ?? '') : '');
+    const issuer =
+      this.auditIssuer || (this.d && !this.d.platform ? (this.d.bindings?.[0]?.issuer ?? '') : '');
     if (issuer) p.issuer = issuer;
     const r = await run(this, () => api.platformIssuersAudit(p));
     if (!r) return;
@@ -152,6 +153,7 @@ export class PgcIssuers extends PgcElement {
     return {
       issuer,
       alias: '',
+      dpop: '',
       stores: '',
       db_roles: '',
       client_db_roles: '{}',
@@ -178,6 +180,7 @@ export class PgcIssuers extends PgcElement {
     this.form = {
       issuer: b.issuer,
       alias: b.alias ?? '',
+      dpop: b.dpop ?? '',
       stores: b.stores.join('\n'),
       db_roles: b.db_roles.join('\n'),
       client_db_roles: JSON.stringify(b.client_db_roles ?? {}, null, 2),
@@ -213,7 +216,9 @@ export class PgcIssuers extends PgcElement {
     if (!r) return;
     this.form = { ...this.form, jwks_url: r.jwks_uri ?? '' };
     this.warning = r.matches ? '' : r.issuer;
-    this.saved = r.matches ? t('Discovered: the provider names itself as this issuer; JWKS URL filled in.') : '';
+    this.saved = r.matches
+      ? t('Discovered: the provider names itself as this issuer; JWKS URL filled in.')
+      : '';
   }
 
   _set(k) {
@@ -250,7 +255,9 @@ export class PgcIssuers extends PgcElement {
           }
         }}
       />
-      <datalist id=${listId}>${vals.filter((v) => !have.has(v)).map((v) => html`<option value=${v}></option>`)}</datalist>`;
+      <datalist id=${listId}>
+        ${vals.filter((v) => !have.has(v)).map((v) => html`<option value=${v}></option>`)}
+      </datalist>`;
   }
 
   async _save(e) {
@@ -275,6 +282,7 @@ export class PgcIssuers extends PgcElement {
           enabled: !!f.enabled,
           description: f.description,
           alias: f.alias?.trim().toLowerCase() || '',
+          dpop: f.dpop || '',
           store_group: f.store_group || '',
           jwks_url: f.jwks_url?.trim() || '',
           audience: f.audience?.trim() || '',
@@ -336,7 +344,10 @@ export class PgcIssuers extends PgcElement {
     const known = eff?.available ? (eff.issuers ?? []).map((i) => i.issuer) : [];
     return html`<form class="form card" data-testid="issuers-form" @submit=${(e) => this._save(e)}>
       <h4 class="wide">${f.isNew ? t('New binding') : t('Edit binding')}</h4>
-      <h5 class="wide form-section">${t('Identity provider')} ${help('Who the tokens come from. Trust itself (keys, audience) is the environment\'s for a platform issuer and this row\'s for a group issuer.')}</h5>
+      <h5 class="wide form-section">
+        ${t('Identity provider')}
+        ${help("Who the tokens come from. Trust itself (keys, audience) is the environment's for a platform issuer and this row's for a group issuer.")}
+      </h5>
       <label class="field wide"
         ><span
           >${t('Issuer')}
@@ -356,8 +367,24 @@ export class PgcIssuers extends PgcElement {
         ><span
           >${t('Alias')}
           ${help('A short name that stands for the issuer URL wherever an issuer is referenced: the admin API and pgauthzctl (issuers delete tenant-a), the console sign-in (?login=tenant-a, CONSOLE_AUTO_LOGIN). Letters, digits, _ and -; unique.')}</span
-        ><input class="mono" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" placeholder="tenant-a" .value=${f.alias ?? ''} @input=${this._set('alias')} data-testid="issuers-alias"
+        ><input
+          class="mono"
+          pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
+          placeholder="tenant-a"
+          .value=${f.alias ?? ''}
+          @input=${this._set('alias')}
+          data-testid="issuers-alias"
       /></label>
+      <label class="field"
+        ><span
+          >${t('Sender-constrained tokens (DPoP)')}
+          ${help("Whether this issuer's access tokens must be bound to a key of the client (DPoP, RFC 9449) and presented with a proof. A binding can only ask for more than the instance does: optional accepts bearer tokens and demands the proof for bound ones, required refuses bearer tokens. Empty: as the instance says.")}</span
+        ><select .value=${f.dpop ?? ''} @change=${this._set('dpop')} data-testid="issuers-dpop">
+          <option value="" ?selected=${!f.dpop}>${t('as the instance')}</option>
+          <option value="optional" ?selected=${f.dpop === 'optional'}>${t('optional')}</option>
+          <option value="required" ?selected=${f.dpop === 'required'}>${t('required')}</option>
+        </select></label
+      >
       <label class="field"
         ><span>${t('Description')}</span
         ><input .value=${f.description} @input=${this._set('description')} data-testid="issuers-description"
@@ -375,7 +402,7 @@ export class PgcIssuers extends PgcElement {
       <label class="field"
         ><span
           >${t('Store group')}
-          ${help('A group issuer (ADR 0017): its tokens reach the stores of this group, as they are at any moment, and the group\'s admins manage it. With a group the Stores list below stays empty. Empty = a platform issuer bound by patterns.')}</span
+          ${help("A group issuer (ADR 0017): its tokens reach the stores of this group, as they are at any moment, and the group's admins manage it. With a group the Stores list below stays empty. Empty = a platform issuer bound by patterns.")}</span
         >
         <pgc-group-pick
           .value=${f.store_group ?? ''}
@@ -390,7 +417,7 @@ export class PgcIssuers extends PgcElement {
           ? html`<label class="field wide"
                 ><span
                   >${t('Discovery URL')}
-                  ${help('Optional: where the provider\'s openid-configuration is, when not at <issuer>/.well-known/openid-configuration (a proxy, a provider that serves it elsewhere). Used by Discover and, with console sign-in, by the sign-in itself.')}</span
+                  ${help("Optional: where the provider's openid-configuration is, when not at <issuer>/.well-known/openid-configuration (a proxy, a provider that serves it elsewhere). Used by Discover and, with console sign-in, by the sign-in itself.")}</span
                 >
                 <input
                   type="url"
@@ -407,7 +434,16 @@ export class PgcIssuers extends PgcElement {
                       ${t('The discovery document names the issuer {issuer}, not the one above. Tokens carry that iss — a binding for another issuer never matches them.', { issuer: this.warning })}
                       ${
                         f.isNew
-                          ? html`<button type="button" class="small" @click=${() => { this.form = { ...this.form, issuer: this.warning }; this.warning = ''; }}>${t('Use {issuer}', { issuer: this.warning })}</button>`
+                          ? html`<button
+                              type="button"
+                              class="small"
+                              @click=${() => {
+                                this.form = { ...this.form, issuer: this.warning };
+                                this.warning = '';
+                              }}
+                            >
+                              ${t('Use {issuer}', { issuer: this.warning })}
+                            </button>`
                           : nothing
                       }
                     </div>`
@@ -416,7 +452,7 @@ export class PgcIssuers extends PgcElement {
               <label class="field wide"
                 ><span
                   >${t('JWKS URL')}
-                  ${help('The provider\'s signing keys (https). With it this row is the group\'s own trust anchor: a provider the environment does not list is accepted for the group\'s stores only. Discover fills it from the issuer URL.')}</span
+                  ${help("The provider's signing keys (https). With it this row is the group's own trust anchor: a provider the environment does not list is accepted for the group's stores only. Discover fills it from the issuer URL.")}</span
                 >
                 <div class="row">
                   <input
@@ -427,7 +463,13 @@ export class PgcIssuers extends PgcElement {
                     @input=${this._set('jwks_url')}
                     data-testid="issuers-jwks-url"
                   />
-                  <button type="button" class="small" @click=${() => this._discover()} ?disabled=${this.busy} data-testid="issuers-discover">
+                  <button
+                    type="button"
+                    class="small"
+                    @click=${() => this._discover()}
+                    ?disabled=${this.busy}
+                    data-testid="issuers-discover"
+                  >
                     ${t('Discover')}
                   </button>
                 </div>
@@ -435,50 +477,89 @@ export class PgcIssuers extends PgcElement {
               <label class="field"
                 ><span
                   >${t('Audience')}
-                  ${help('The `aud` the provider puts into tokens for this API — a client id (Keycloak) or the API\'s URI (others). Required with a JWKS URL; further accepted values go below, one per line.')}</span
+                  ${help("The `aud` the provider puts into tokens for this API — a client id (Keycloak) or the API's URI (others). Required with a JWKS URL; further accepted values go below, one per line.")}</span
                 >
-                <input class="mono" .value=${f.audience ?? ''} @input=${this._set('audience')} data-testid="issuers-audience"
+                <input
+                  class="mono"
+                  .value=${f.audience ?? ''}
+                  @input=${this._set('audience')}
+                  data-testid="issuers-audience"
               /></label>
               <label class="field"
                 ><span>${t('Further audiences')}</span>
-                <textarea class="list" rows="2" .value=${f.audiences ?? ''} @input=${this._set('audiences')} data-testid="issuers-audiences"></textarea>
+                <textarea
+                  class="list"
+                  rows="2"
+                  .value=${f.audiences ?? ''}
+                  @input=${this._set('audiences')}
+                  data-testid="issuers-audiences"
+                ></textarea>
               </label>
               <label class="check wide"
-                ><input type="checkbox" .checked=${!!f.signin_enabled} @change=${this._set('signin_enabled')} data-testid="issuers-signin-enabled" />
+                ><input
+                  type="checkbox"
+                  .checked=${!!f.signin_enabled}
+                  @change=${this._set('signin_enabled')}
+                  data-testid="issuers-signin-enabled"
+                />
                 <span
                   >${t('Console sign-in through this provider')}
-                  ${help('Register the console as a client at this identity provider (authorization code with PKCE, redirect URI as the platform\'s). The sign-in page then offers a button for it, and its people reach the console with whatever the console store grants them. The client secret stays in the console\'s own database.')}</span
+                  ${help("Register the console as a client at this identity provider (authorization code with PKCE, redirect URI as the platform's). The sign-in page then offers a button for it, and its people reach the console with whatever the console store grants them. The client secret stays in the console's own database.")}</span
                 ></label
               >
               ${
                 f.signin_enabled
                   ? html`<label class="field"
                         ><span>${t('Button label')}</span>
-                        <input .value=${f.signin_label ?? ''} placeholder=${f.store_group} @input=${this._set('signin_label')} data-testid="issuers-signin-label"
+                        <input
+                          .value=${f.signin_label ?? ''}
+                          placeholder=${f.store_group}
+                          @input=${this._set('signin_label')}
+                          data-testid="issuers-signin-label"
                       /></label>
                       <label class="field"
                         ><span>${t('Client id')}</span>
-                        <input class="mono" .value=${f.signin_client_id ?? ''} @input=${this._set('signin_client_id')} data-testid="issuers-signin-client-id"
+                        <input
+                          class="mono"
+                          .value=${f.signin_client_id ?? ''}
+                          @input=${this._set('signin_client_id')}
+                          data-testid="issuers-signin-client-id"
                       /></label>
                       <label class="field"
                         ><span>${t('Client secret')} ${help('Leave empty to keep the stored one.')}</span>
-                        <input type="password" class="mono" autocomplete="new-password" .value=${f.signin_client_secret ?? ''} @input=${this._set('signin_client_secret')} data-testid="issuers-signin-secret"
+                        <input
+                          type="password"
+                          class="mono"
+                          autocomplete="new-password"
+                          .value=${f.signin_client_secret ?? ''}
+                          @input=${this._set('signin_client_secret')}
+                          data-testid="issuers-signin-secret"
                       /></label>
                       <label class="check wide"
-                        ><input type="checkbox" .checked=${!!f.signin_auto_login} @change=${(e) => (this.form = { ...this.form, signin_auto_login: e.target.checked })} data-testid="issuers-signin-auto-login" />
+                        ><input
+                          type="checkbox"
+                          .checked=${!!f.signin_auto_login}
+                          @change=${(e) => (this.form = { ...this.form, signin_auto_login: e.target.checked })}
+                          data-testid="issuers-signin-auto-login"
+                        />
                         <span
                           >${t('Sign people in here automatically')}
-                          ${help('A signed-out visitor is sent to this provider without the chooser. One provider at most does this (the platform\'s takes precedence, CONSOLE_AUTO_LOGIN). The chooser stays reachable after a sign-out and at ?login=select; ?login=<issuer> deep-links into one provider.')}</span
+                          ${help("A signed-out visitor is sent to this provider without the chooser. One provider at most does this (the platform's takes precedence, CONSOLE_AUTO_LOGIN). The chooser stays reachable after a sign-out and at ?login=select; ?login=<issuer> deep-links into one provider.")}</span
                         ></label
                       >`
                   : nothing
               }`
           : nothing
       }
-      <h5 class="wide form-section">${t('Scope')} ${help('Which stores the tokens of this issuer may ask about. Every other setting below applies within this scope.')}</h5>
+      <h5 class="wide form-section">
+        ${t('Scope')}
+        ${help('Which stores the tokens of this issuer may ask about. Every other setting below applies within this scope.')}
+      </h5>
       ${
         f.store_group
-          ? html`<p class="help wide">${t('A group issuer\'s tokens reach the stores of its group, as the membership is at any moment (Platform → Groups).')}</p>`
+          ? html`<p class="help wide">
+              ${t("A group issuer's tokens reach the stores of its group, as the membership is at any moment (Platform → Groups).")}
+            </p>`
           : html`<label class="field wide"
               ><span
                 >${t('Stores')}
@@ -493,7 +574,10 @@ export class PgcIssuers extends PgcElement {
               ${this._picker('stores', 'stores', t('Add a store…'))}
             </label>`
       }
-      <h5 class="wide form-section">${t('Database roles')} ${help('pgauthzd can run a request as a per-application PostgreSQL role (namespaced types are then enforced per calling application). The role comes from the token\'s DB_ROLE_CLAIM, else from the client map here, else from the instance\'s global map. DB roles is the allow-list for everything this issuer yields; a token yielding another role is refused (403).')}</h5>
+      <h5 class="wide form-section">
+        ${t('Database roles')}
+        ${help("pgauthzd can run a request as a per-application PostgreSQL role (namespaced types are then enforced per calling application). The role comes from the token's DB_ROLE_CLAIM, else from the client map here, else from the instance's global map. DB roles is the allow-list for everything this issuer yields; a token yielding another role is refused (403).")}
+      </h5>
       <label class="field"
         ><span
           >${t('DB roles')}
@@ -510,7 +594,7 @@ export class PgcIssuers extends PgcElement {
       <label class="field"
         ><span
           >${t('Client DB roles')}
-          ${help('JSON object: client id (the token\'s azp) → DB role, for clients whose tokens carry no role claim. Scoped to this issuer, because azp is unique only within an issuer; each role must match the DB roles patterns.')}</span
+          ${help("JSON object: client id (the token's azp) → DB role, for clients whose tokens carry no role claim. Scoped to this issuer, because azp is unique only within an issuer; each role must match the DB roles patterns.")}</span
         ><textarea
           class="list"
           rows="3"
@@ -519,7 +603,10 @@ export class PgcIssuers extends PgcElement {
           data-testid="issuers-client-db-roles"
         ></textarea>
       </label>
-      <h5 class="wide form-section">${t('Trusted enforcement points')} ${help('By default a token may only ask about its own subject. A policy enforcement point (an API gateway, a backend asking on behalf of its users) may assert another subject in the request body — listed here, per client and store (ADR 0014).')}</h5>
+      <h5 class="wide form-section">
+        ${t('Trusted enforcement points')}
+        ${help('By default a token may only ask about its own subject. A policy enforcement point (an API gateway, a backend asking on behalf of its users) may assert another subject in the request body — listed here, per client and store (ADR 0014).')}
+      </h5>
       <label class="field wide"
         ><span
           >${t('PEP clients')}
@@ -609,11 +696,21 @@ export class PgcIssuers extends PgcElement {
                             ${Object.keys(i.pep_clients ?? {}).join(', ') || html`<span class="muted">—</span>`}
                           </td>
                           <td class="mono">
-                            ${i.admin?.length
-                              ? i.admin.map((r) => (r.decide
-                                  ? `→ ${r.decide.store} (${r.decide.subject_type ?? 'user'}:${r.decide.subject_claim ?? 'preferred_username'})`
-                                  : [r.scope ?? 'issuer', ...(r.capabilities ?? []), ...(r.stores ?? [])].join(' · '))).join('; ')
-                              : html`<span class="muted">—</span>`}
+                            ${
+                              i.admin?.length
+                                ? i.admin
+                                    .map((r) =>
+                                      r.decide
+                                        ? `→ ${r.decide.store} (${r.decide.subject_type ?? 'user'}:${r.decide.subject_claim ?? 'preferred_username'})`
+                                        : [
+                                            r.scope ?? 'issuer',
+                                            ...(r.capabilities ?? []),
+                                            ...(r.stores ?? []),
+                                          ].join(' · '),
+                                    )
+                                    .join('; ')
+                                : html`<span class="muted">—</span>`
+                            }
                           </td>
                         </tr>`,
                     )}
@@ -676,6 +773,7 @@ export class PgcIssuers extends PgcElement {
                           ${b.alias ? html` <span class="badge accent mono" title=${t('alias: stands for the issuer URL in the admin API, pgauthzctl and sign-in links')}>${b.alias}</span>` : nothing}
                           ${b.store_group ? html` <span class="badge muted" title=${t('a group issuer: reaches the stores of this group')}>${b.store_group}</span>` : nothing}
                           ${b.jwks_url ? html` <span class="badge ok" title=${b.jwks_url}>${t('own anchor')}</span>` : nothing}
+                          ${b.dpop ? html` <span class="badge muted" title=${t('sender-constrained tokens (DPoP) asked for by this binding')} data-testid="issuers-dpop-badge">DPoP ${t(b.dpop)}</span>` : nothing}
                           ${d.signin?.[b.issuer]?.enabled ? html` <span class="badge muted" title=${t('a button on the sign-in page')}>${t('sign-in')}</span>` : nothing}${d.signin?.[b.issuer]?.auto_login ? html` <span class="badge muted" title=${t('signs visitors in automatically')}>${t('auto')}</span>` : nothing}
                         </td>
                         <td class="mono">
@@ -758,7 +856,7 @@ export class PgcIssuers extends PgcElement {
     return html`<section class="card" data-testid="issuers-audit">
       <h3>
         ${t('History')}
-        ${help('Every change to the bindings (authz.issuer_bindings_audit), newest first: the row as it was after the change, or before a removal. A store group\'s issuer admins see the rows written while an issuer belonged to their group.')}
+        ${help("Every change to the bindings (authz.issuer_bindings_audit), newest first: the row as it was after the change, or before a removal. A store group's issuer admins see the rows written while an issuer belonged to their group.")}
         ${
           bindings.length
             ? html`<select

@@ -58,6 +58,10 @@ services:
       BASE_URL: https://app.pgauthz.test
       BASE_PATH: /console
       COOKIE_SECURE: "true"
+      # Sign-ins obtain DPoP-bound tokens and the console proves the session's
+      # key to pgauthzd (needed with DPOP=required there).
+      DPOP_ENABLED: "${CONSOLE_DPOP_ENABLED:-false}"
+      ERROR_DETAILS_ENABLED: "${CONSOLE_ERROR_DETAILS_ENABLED:-false}"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:-dev}"
       # The console's authorization store and its singleton objects
       # (examples/models/console). Directory memberships from the token become

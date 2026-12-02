@@ -86,8 +86,8 @@ BEGIN
     PERFORM _test_assert('ib_17_role_tiers',
         has_function_privilege('authz_reader', 'authz.list_issuer_bindings()', 'EXECUTE')::text || ','
         || has_function_privilege('authz_reader', 'authz.issuer_bindings_revision()', 'EXECUTE')::text || ','
-        || has_function_privilege('authz_reader', 'authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb, text, text, boolean)', 'EXECUTE')::text || ','
-        || has_function_privilege('authz_admin', 'authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb, text, text, boolean)', 'EXECUTE')::text || ','
+        || has_function_privilege('authz_reader', 'authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb, text, text, boolean, text)', 'EXECUTE')::text || ','
+        || has_function_privilege('authz_admin', 'authz.set_issuer_binding(text, text[], text[], jsonb, jsonb, boolean, text, text, text, text, text, text[], jsonb, text, text, boolean, text)', 'EXECUTE')::text || ','
         || has_function_privilege('authz_auditor', 'authz.list_issuer_bindings_audit(text, int, bigint, text[])', 'EXECUTE')::text,
         'true,true,false,true,true');
 
@@ -223,6 +223,37 @@ BEGIN
     PERFORM _test_assert('own_05_delete_wrong_group', v_state, 'ZA003');
     PERFORM _test_assert('own_06_delete_right_group', authz.delete_issuer_binding(v_iss, NULL, 'own_b')::text, 'true');
     PERFORM authz.delete_store_group('own_a'); PERFORM authz.delete_store_group('own_b');
+END;
+$$;
+
+-- DPoP mode (migration 0032): a row may ask for sender-constrained tokens —
+-- 'optional' or 'required', never 'off' (a row only tightens); NULL = as the
+-- instance says. The audit keeps what was set.
+DO $$
+DECLARE v_err text; v_row record;
+        v_iss text := 'https://test-dpop/idp-' || extract(epoch FROM clock_timestamp())::bigint::text;
+BEGIN
+    PERFORM authz.set_issuer_binding(v_iss, ARRAY['docs']);
+    SELECT * INTO v_row FROM authz.list_issuer_bindings() WHERE issuer = v_iss;
+    PERFORM _test_assert('dp_01_default_null', COALESCE(v_row.dpop, 'NULL'), 'NULL');
+    PERFORM authz.set_issuer_binding(v_iss, ARRAY['docs'], p_dpop => ' Required ');
+    SELECT * INTO v_row FROM authz.list_issuer_bindings() WHERE issuer = v_iss;
+    PERFORM _test_assert('dp_02_required_normalised', v_row.dpop, 'required');
+    PERFORM _test_assert('dp_03_audited', (SELECT dpop FROM authz.issuer_bindings_audit WHERE issuer = v_iss ORDER BY seq DESC LIMIT 1), 'required');
+    PERFORM authz.set_issuer_binding(v_iss, ARRAY['docs'], p_dpop => 'optional');
+    PERFORM _test_assert('dp_04_optional', (SELECT dpop FROM authz.list_issuer_bindings() WHERE issuer = v_iss), 'optional');
+    v_err := NULL; BEGIN PERFORM authz.set_issuer_binding(v_iss, ARRAY['docs'], p_dpop => 'off'); EXCEPTION WHEN invalid_parameter_value THEN v_err := SQLERRM; END;
+    PERFORM _test_assert('dp_05_off_refused', (position('never switch it off' in v_err) > 0)::text, 'true');
+    v_err := NULL; BEGIN PERFORM authz.set_issuer_binding(v_iss, ARRAY['docs'], p_dpop => 'always'); EXCEPTION WHEN invalid_parameter_value THEN v_err := 'refused'; END;
+    PERFORM _test_assert('dp_06_unknown_refused', v_err, 'refused');
+    PERFORM _test_assert('dp_07_refusals_changed_nothing', (SELECT dpop FROM authz.list_issuer_bindings() WHERE issuer = v_iss), 'optional');
+    -- the table refuses 'off' for a direct edit too
+    v_err := NULL; BEGIN UPDATE authz.issuer_bindings SET dpop = 'off' WHERE issuer = v_iss; EXCEPTION WHEN check_violation THEN v_err := 'refused'; END;
+    PERFORM _test_assert('dp_08_check_constraint', v_err, 'refused');
+    -- a replace without the mode clears it (the function takes the whole row)
+    PERFORM authz.set_issuer_binding(v_iss, ARRAY['docs']);
+    PERFORM _test_assert('dp_09_cleared', COALESCE((SELECT dpop FROM authz.list_issuer_bindings() WHERE issuer = v_iss), 'NULL'), 'NULL');
+    PERFORM authz.delete_issuer_binding(v_iss);
 END;
 $$;
 
